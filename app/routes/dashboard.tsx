@@ -18,6 +18,7 @@ import {
   getQuizPerformanceMetrics,
   getRatingSummary,
   getUnansweredQuestionCount,
+  getAnalyticsTrends,
   type AnalyticsRange,
 } from "~/services/analyticsService";
 import {
@@ -36,6 +37,7 @@ import {
 } from "~/components/ui/select";
 import { Skeleton } from "~/components/ui/skeleton";
 import { StarRating } from "~/components/star-rating";
+import { AnalyticsChartCard } from "~/components/analytics-chart-card";
 import {
   AlertTriangle,
   BookOpen,
@@ -89,8 +91,9 @@ export async function loader({ request, url }: Route.LoaderArgs) {
     rangeParam === "7d" || rangeParam === "30d" || rangeParam === "90d"
       ? rangeParam
       : "all";
+  const now = new Date();
   const completionAnalytics = isAnalyticsUser
-    ? getCompletionAnalytics(instructorId, range)
+    ? getCompletionAnalytics(instructorId, range, now)
     : null;
   const ratingSummaries = getCourseRatingSummaries(
     completionAnalytics?.courses.map((course) => course.courseId) ?? []
@@ -106,7 +109,7 @@ export async function loader({ request, url }: Route.LoaderArgs) {
       }
     : null;
   const quizAnalytics = analytics
-    ? getQuizPerformanceMetrics(instructorId, range)
+    ? getQuizPerformanceMetrics(instructorId, range, now)
     : null;
   const ratingSummary = isAnalyticsUser ? getRatingSummary(instructorId) : null;
   const unansweredQuestions = isAnalyticsUser
@@ -149,6 +152,7 @@ export async function loader({ request, url }: Route.LoaderArgs) {
   return {
     analytics,
     quizAnalytics,
+    trends: isAnalyticsUser ? getAnalyticsTrends(instructorId, range, now) : [],
     range,
     ratingSummary,
     unansweredQuestions,
@@ -156,8 +160,12 @@ export async function loader({ request, url }: Route.LoaderArgs) {
     isAdmin,
     instructorId,
     view,
-    summary: isAnalyticsUser ? getAnalyticsSummary(instructorId, range) : null,
-    courses: isAnalyticsUser ? getCourseAnalytics(instructorId, range) : [],
+    summary: isAnalyticsUser
+      ? getAnalyticsSummary(instructorId, range, now)
+      : null,
+    courses: isAnalyticsUser
+      ? getCourseAnalytics(instructorId, range, now)
+      : [],
     instructors: isAdmin ? listCourseOwners() : [],
     inProgressCourses,
     completedCourses,
@@ -207,6 +215,7 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
   const {
     analytics,
     quizAnalytics,
+    trends,
     range,
     ratingSummary,
     unansweredQuestions,
@@ -269,12 +278,12 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
         )}
         <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
           <div>
-          <h1 className="text-3xl font-bold">Analytics</h1>
-          <p className="mt-1 text-muted-foreground">
-            {isAdmin && instructorId === null
-              ? "Performance across every instructor on the platform."
-              : "Track learner performance across your courses."}
-          </p>
+            <h1 className="text-3xl font-bold">Analytics</h1>
+            <p className="mt-1 text-muted-foreground">
+              {isAdmin && instructorId === null
+                ? "Performance across every instructor on the platform."
+                : "Track learner performance across your courses."}
+            </p>
           </div>
           <div className="flex flex-wrap gap-2">
             <Select
@@ -291,28 +300,28 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
                 <SelectItem value="all">All time</SelectItem>
               </SelectContent>
             </Select>
-          {isAdmin && (
+            {isAdmin && (
               <Select
                 value={instructorId === null ? "all" : String(instructorId)}
                 onValueChange={setInstructor}
               >
-              <SelectTrigger aria-label="Instructor" className="w-56">
+                <SelectTrigger aria-label="Instructor" className="w-56">
                   <SelectValue>
                     {instructors.find((one) => one.id === instructorId)?.name ??
                       "All instructors"}
                   </SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All instructors</SelectItem>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All instructors</SelectItem>
                   {instructors.map((one) => (
                     <SelectItem key={one.id} value={String(one.id)}>
                       {one.name}
                     </SelectItem>
                   ))}
-              </SelectContent>
-            </Select>
-          )}
-        </div>
+                </SelectContent>
+              </Select>
+            )}
+          </div>
         </div>
 
         {summary && (
@@ -421,8 +430,8 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
             </div>
             <div className="mt-2 flex items-center gap-3">
               <p className="text-3xl font-bold">
-              {formatRevenue(analytics.grossRevenueCents)}
-            </p>
+                {formatRevenue(analytics.grossRevenueCents)}
+              </p>
               <DeltaBadge
                 range={range}
                 value={analytics.grossRevenueCents}
@@ -434,6 +443,27 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
             </p>
           </CardContent>
         </Card>
+
+        <div className="mb-8 grid gap-4 md:grid-cols-2">
+          <AnalyticsChartCard
+            title="Revenue over time"
+            description="Gross revenue in each period"
+            data={trends}
+            metric="revenueCents"
+            color="var(--chart-1)"
+            formatValue={formatRevenue}
+            formatAxisValue={formatCompactRevenue}
+          />
+          <AnalyticsChartCard
+            title="Enrollments over time"
+            description="New course enrollments in each period"
+            data={trends}
+            metric="enrollments"
+            color="var(--chart-2)"
+            formatValue={(value) => value.toLocaleString("en-US")}
+            formatAxisValue={(value) => value.toLocaleString("en-US")}
+          />
+        </div>
 
         {quizAnalytics && (
           <section className="mb-8 space-y-6">
@@ -887,6 +917,15 @@ function formatRevenue(cents: number): string {
   return new Intl.NumberFormat("en-US", {
     style: "currency",
     currency: "USD",
+  }).format(cents / 100);
+}
+
+function formatCompactRevenue(cents: number): string {
+  return new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: "USD",
+    notation: "compact",
+    maximumFractionDigits: 1,
   }).format(cents / 100);
 }
 

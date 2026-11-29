@@ -20,6 +20,7 @@ import {
   getRatingSummary,
   getUnansweredQuestionCount,
   getQuizPerformanceMetrics,
+  getAnalyticsTrends,
 } from "./analyticsService";
 import { createPurchase } from "./purchaseService";
 
@@ -86,6 +87,146 @@ function complete(userId: number, lessonId: number) {
     })
     .run();
 }
+
+describe("getAnalyticsTrends", () => {
+  let base: ReturnType<typeof seedBaseData>;
+
+  beforeEach(() => {
+    testDb = createTestDb();
+    base = seedBaseData(testDb);
+  });
+
+  it("returns zero-filled daily revenue and enrollment buckets for 7d", () => {
+    const now = new Date("2026-02-15T12:00:00.000Z");
+    testDb
+      .insert(schema.purchases)
+      .values([
+        {
+          userId: base.user.id,
+          courseId: base.course.id,
+          amountPaid: 1_250,
+          createdAt: "2026-02-09T18:00:00.000Z",
+        },
+        {
+          userId: base.user.id,
+          courseId: base.course.id,
+          amountPaid: 750,
+          createdAt: "2026-02-09T21:00:00.000Z",
+        },
+      ])
+      .run();
+    testDb
+      .insert(schema.enrollments)
+      .values({
+        userId: base.user.id,
+        courseId: base.course.id,
+        enrolledAt: "2026-02-13T08:00:00.000Z",
+      })
+      .run();
+
+    expect(getAnalyticsTrends(base.instructor.id, "7d", now)).toEqual([
+      { date: "2026-02-08", revenueCents: 0, enrollments: 0 },
+      { date: "2026-02-09", revenueCents: 2_000, enrollments: 0 },
+      { date: "2026-02-10", revenueCents: 0, enrollments: 0 },
+      { date: "2026-02-11", revenueCents: 0, enrollments: 0 },
+      { date: "2026-02-12", revenueCents: 0, enrollments: 0 },
+      { date: "2026-02-13", revenueCents: 0, enrollments: 1 },
+      { date: "2026-02-14", revenueCents: 0, enrollments: 0 },
+      { date: "2026-02-15", revenueCents: 0, enrollments: 0 },
+    ]);
+  });
+
+  it("returns a zero-filled bucket for every calendar day in a 30d range", () => {
+    const now = new Date("2026-02-15T12:00:00.000Z");
+    testDb
+      .insert(schema.purchases)
+      .values({
+        userId: base.user.id,
+        courseId: base.course.id,
+        amountPaid: 3_000,
+        createdAt: "2026-01-25T08:00:00.000Z",
+      })
+      .run();
+
+    expect(getAnalyticsTrends(base.instructor.id, "30d", now)).toEqual(
+      expect.arrayContaining([
+        { date: "2026-01-16", revenueCents: 0, enrollments: 0 },
+        { date: "2026-01-25", revenueCents: 3_000, enrollments: 0 },
+        { date: "2026-02-15", revenueCents: 0, enrollments: 0 },
+      ])
+    );
+    expect(getAnalyticsTrends(base.instructor.id, "30d", now)).toHaveLength(31);
+  });
+
+  it("returns zero-filled weekly buckets for 90d", () => {
+    const now = new Date("2026-02-15T12:00:00.000Z");
+    testDb
+      .insert(schema.purchases)
+      .values({
+        userId: base.user.id,
+        courseId: base.course.id,
+        amountPaid: 2_500,
+        createdAt: "2026-01-07T10:00:00.000Z",
+      })
+      .run();
+    testDb
+      .insert(schema.enrollments)
+      .values({
+        userId: base.user.id,
+        courseId: base.course.id,
+        enrolledAt: "2026-01-09T10:00:00.000Z",
+      })
+      .run();
+
+    expect(getAnalyticsTrends(base.instructor.id, "90d", now)).toEqual([
+      { date: "2025-11-17", revenueCents: 0, enrollments: 0 },
+      { date: "2025-11-24", revenueCents: 0, enrollments: 0 },
+      { date: "2025-12-01", revenueCents: 0, enrollments: 0 },
+      { date: "2025-12-08", revenueCents: 0, enrollments: 0 },
+      { date: "2025-12-15", revenueCents: 0, enrollments: 0 },
+      { date: "2025-12-22", revenueCents: 0, enrollments: 0 },
+      { date: "2025-12-29", revenueCents: 0, enrollments: 0 },
+      { date: "2026-01-05", revenueCents: 2_500, enrollments: 1 },
+      { date: "2026-01-12", revenueCents: 0, enrollments: 0 },
+      { date: "2026-01-19", revenueCents: 0, enrollments: 0 },
+      { date: "2026-01-26", revenueCents: 0, enrollments: 0 },
+      { date: "2026-02-02", revenueCents: 0, enrollments: 0 },
+      { date: "2026-02-09", revenueCents: 0, enrollments: 0 },
+    ]);
+  });
+
+  it("starts all-time weekly buckets at the earliest scoped activity", () => {
+    const now = new Date("2026-02-15T12:00:00.000Z");
+    testDb
+      .insert(schema.purchases)
+      .values({
+        userId: base.user.id,
+        courseId: base.course.id,
+        amountPaid: 1_000,
+        createdAt: "2026-01-15T10:00:00.000Z",
+      })
+      .run();
+    testDb
+      .insert(schema.enrollments)
+      .values({
+        userId: base.user.id,
+        courseId: base.course.id,
+        enrolledAt: "2026-02-10T10:00:00.000Z",
+      })
+      .run();
+
+    expect(getAnalyticsTrends(base.instructor.id, "all", now)).toEqual([
+      { date: "2026-01-12", revenueCents: 1_000, enrollments: 0 },
+      { date: "2026-01-19", revenueCents: 0, enrollments: 0 },
+      { date: "2026-01-26", revenueCents: 0, enrollments: 0 },
+      { date: "2026-02-02", revenueCents: 0, enrollments: 0 },
+      { date: "2026-02-09", revenueCents: 0, enrollments: 1 },
+    ]);
+    expect(getAnalyticsTrends(base.instructor.id + 999, "all", now)).toEqual(
+      []
+    );
+  });
+});
 
 describe("getCompletionAnalytics", () => {
   let base: ReturnType<typeof seedBaseData>;

@@ -1,7 +1,7 @@
 import { createTestDb, seedBaseData } from "~/test/setup";
 import * as schema from "~/db/schema";
 import { setCurrentUserId } from "~/lib/session";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 let testDb: ReturnType<typeof createTestDb>;
 
@@ -16,6 +16,48 @@ import { loader } from "./dashboard";
 describe("dashboard loader analytics filtering", () => {
   beforeEach(() => {
     testDb = createTestDb();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("loads range-filtered chart data with a deterministic clock", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-02-15T12:00:00.000Z"));
+    const { instructor, user, course } = seedBaseData(testDb);
+    testDb
+      .insert(schema.purchases)
+      .values({
+        userId: user.id,
+        courseId: course.id,
+        amountPaid: 4_500,
+        createdAt: "2026-02-10T08:00:00.000Z",
+      })
+      .run();
+    const cookie = await setCurrentUserId(
+      new Request("http://localhost/dashboard"),
+      instructor.id
+    );
+    const request = new Request("http://localhost/dashboard?range=7d", {
+      headers: { Cookie: cookie },
+    });
+
+    const result = await loader({
+      request,
+      url: new URL(request.url),
+    } as never);
+
+    expect(result.trends).toEqual([
+      { date: "2026-02-08", revenueCents: 0, enrollments: 0 },
+      { date: "2026-02-09", revenueCents: 0, enrollments: 0 },
+      { date: "2026-02-10", revenueCents: 4_500, enrollments: 0 },
+      { date: "2026-02-11", revenueCents: 0, enrollments: 0 },
+      { date: "2026-02-12", revenueCents: 0, enrollments: 0 },
+      { date: "2026-02-13", revenueCents: 0, enrollments: 0 },
+      { date: "2026-02-14", revenueCents: 0, enrollments: 0 },
+      { date: "2026-02-15", revenueCents: 0, enrollments: 0 },
+    ]);
   });
 
   it("uses the admin instructor URL filter for both KPIs and course rows", async () => {

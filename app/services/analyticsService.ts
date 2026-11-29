@@ -300,6 +300,102 @@ function rangeStart(range: AnalyticsRange, now: Date) {
   return new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
 }
 
+function utcDay(value: Date) {
+  return new Date(
+    Date.UTC(value.getUTCFullYear(), value.getUTCMonth(), value.getUTCDate())
+  );
+}
+
+function utcWeek(value: Date) {
+  const day = utcDay(value);
+  const daysSinceMonday = (day.getUTCDay() + 6) % 7;
+  return new Date(day.getTime() - daysSinceMonday * 24 * 60 * 60 * 1000);
+}
+
+export type AnalyticsTrendPoint = {
+  date: string;
+  revenueCents: number;
+  enrollments: number;
+};
+
+export function getAnalyticsTrends(
+  instructorId: number | null,
+  range: AnalyticsRange = "all",
+  now = new Date()
+): AnalyticsTrendPoint[] {
+  const start = rangeStart(range, now);
+
+  const courseConditions = [inArray(courses.status, eligibleStatuses)];
+  if (instructorId !== null) {
+    courseConditions.push(eq(courses.instructorId, instructorId));
+  }
+  const revenueRows = db
+    .select({ amount: purchases.amountPaid, createdAt: purchases.createdAt })
+    .from(purchases)
+    .innerJoin(courses, eq(purchases.courseId, courses.id))
+    .where(
+      and(
+        ...courseConditions,
+        ...(start
+          ? [sql`${purchases.createdAt} >= ${start.toISOString()}`]
+          : []),
+        sql`${purchases.createdAt} <= ${now.toISOString()}`
+      )
+    )
+    .all();
+  const enrollmentRows = db
+    .select({ enrolledAt: enrollments.enrolledAt })
+    .from(enrollments)
+    .innerJoin(courses, eq(enrollments.courseId, courses.id))
+    .where(
+      and(
+        ...courseConditions,
+        ...(start
+          ? [sql`${enrollments.enrolledAt} >= ${start.toISOString()}`]
+          : []),
+        sql`${enrollments.enrolledAt} <= ${now.toISOString()}`
+      )
+    )
+    .all();
+
+  const activityDates = [
+    ...revenueRows.map((row) => row.createdAt),
+    ...enrollmentRows.map((row) => row.enrolledAt),
+  ];
+  if (!start && activityDates.length === 0) return [];
+  const seriesStart =
+    start ??
+    new Date(
+      Math.min(...activityDates.map((activity) => new Date(activity).getTime()))
+    );
+  const points = new Map<string, AnalyticsTrendPoint>();
+  const weekly = range === "90d" || range === "all";
+  const bucketStart = weekly ? utcWeek : utcDay;
+  const step = weekly ? 7 * 24 * 60 * 60 * 1000 : 24 * 60 * 60 * 1000;
+  for (
+    let day = bucketStart(seriesStart);
+    day <= bucketStart(now);
+    day = new Date(day.getTime() + step)
+  ) {
+    const date = day.toISOString().slice(0, 10);
+    points.set(date, { date, revenueCents: 0, enrollments: 0 });
+  }
+  for (const row of revenueRows) {
+    const point = points.get(
+      bucketStart(new Date(row.createdAt)).toISOString().slice(0, 10)
+    );
+    if (point) point.revenueCents += Number(row.amount);
+  }
+  for (const row of enrollmentRows) {
+    const point = points.get(
+      bucketStart(new Date(row.enrolledAt)).toISOString().slice(0, 10)
+    );
+    if (point) point.enrollments += 1;
+  }
+
+  return [...points.values()];
+}
+
 function periodDelta(
   current: number | null,
   previous: number | null,
@@ -390,8 +486,8 @@ export function getQuizPerformanceMetrics(
     inclusiveEnd = true
   ) => {
     const selected = new Map<string, BestAttempt>();
-  for (const attempt of attempts) {
-    const attemptedAt = new Date(attempt.attemptedAt);
+    for (const attempt of attempts) {
+      const attemptedAt = new Date(attempt.attemptedAt);
       if (
         windowStart &&
         (attemptedAt < windowStart ||
@@ -400,20 +496,20 @@ export function getQuizPerformanceMetrics(
         continue;
       }
 
-    const key = `${attempt.userId}:${attempt.quizId}`;
+      const key = `${attempt.userId}:${attempt.quizId}`;
       const current = selected.get(key);
-    if (
-      !current ||
-      attempt.score > current.score ||
-      (attempt.score === current.score && attempt.passed && !current.passed)
-    ) {
+      if (
+        !current ||
+        attempt.score > current.score ||
+        (attempt.score === current.score && attempt.passed && !current.passed)
+      ) {
         selected.set(key, {
-        courseId: attempt.courseId,
-        score: attempt.score,
-        passed: attempt.passed,
-      });
+          courseId: attempt.courseId,
+          score: attempt.score,
+          passed: attempt.passed,
+        });
+      }
     }
-  }
     return [...selected.values()];
   };
   const selectedAttempts = bestAttempts(start, now);
