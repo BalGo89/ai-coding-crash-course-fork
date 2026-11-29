@@ -9,6 +9,13 @@ import { Skeleton } from "~/components/ui/skeleton";
 import { AlertTriangle, BookOpen, CheckCircle2, GraduationCap, PlayCircle } from "lucide-react";
 import { CourseImage } from "~/components/course-image";
 import { data, isRouteErrorResponse } from "react-router";
+import { getUserById } from "~/services/userService";
+import { UserRole } from "~/db/schema";
+import {
+  getQuizPerformanceMetrics,
+  type AnalyticsRange,
+} from "~/services/analyticsService";
+import { Trophy } from "lucide-react";
 
 export function meta() {
   return [
@@ -25,6 +32,22 @@ export async function loader({ request }: Route.LoaderArgs) {
       status: 401,
     });
   }
+
+  const currentUser = getUserById(currentUserId);
+  const rangeParam = new URL(request.url).searchParams.get("range");
+  const range: AnalyticsRange =
+    rangeParam === "7d" || rangeParam === "30d" || rangeParam === "90d"
+      ? rangeParam
+      : "all";
+  const quizAnalytics =
+    currentUser &&
+    (currentUser.role === UserRole.Instructor ||
+      currentUser.role === UserRole.Admin)
+      ? getQuizPerformanceMetrics(
+          currentUser.role === UserRole.Instructor ? currentUserId : null,
+          range
+        )
+      : null;
 
   const enrolledCourses = getUserEnrolledCourses(currentUserId);
 
@@ -59,7 +82,7 @@ export async function loader({ request }: Route.LoaderArgs) {
   const completedCourses = coursesWithProgress.filter((c) => c.isCompleted);
   const inProgressCourses = coursesWithProgress.filter((c) => !c.isCompleted);
 
-  return { inProgressCourses, completedCourses };
+  return { inProgressCourses, completedCourses, quizAnalytics };
 }
 
 function DashboardCardSkeleton() {
@@ -102,7 +125,7 @@ export function HydrateFallback() {
 }
 
 export default function Dashboard({ loaderData }: Route.ComponentProps) {
-  const { inProgressCourses, completedCourses } = loaderData;
+  const { inProgressCourses, completedCourses, quizAnalytics } = loaderData;
   const totalCourses = inProgressCourses.length + completedCourses.length;
 
   return (
@@ -122,6 +145,69 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
           Track your learning progress
         </p>
       </div>
+
+      {quizAnalytics && (
+        <section className="mb-8 space-y-6">
+          <div>
+            <h2 className="text-xl font-semibold">Quiz performance</h2>
+            <p className="text-sm text-muted-foreground">
+              Best attempt for each student and quiz
+            </p>
+          </div>
+
+          <Card>
+            <CardHeader className="flex-row items-center gap-3">
+              <Trophy className="size-5 text-amber-500" />
+              <span className="font-medium">Best-attempt quiz score</span>
+            </CardHeader>
+            <CardContent className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <p className="text-3xl font-bold">
+                  {formatMetric(quizAnalytics.averageScore)}
+                </p>
+                <p className="text-sm text-muted-foreground">Average score</p>
+              </div>
+              <div>
+                <p className="text-3xl font-bold">
+                  {formatMetric(quizAnalytics.passRate)}
+                </p>
+                <p className="text-sm text-muted-foreground">Pass rate</p>
+              </div>
+            </CardContent>
+          </Card>
+
+          <div className="overflow-x-auto rounded-lg border">
+            <table className="w-full text-sm">
+              <thead className="bg-muted/50 text-left">
+                <tr>
+                  <th className="px-4 py-3 font-medium">Course</th>
+                  <th className="px-4 py-3 text-right font-medium">
+                    Average quiz score
+                  </th>
+                  <th className="px-4 py-3 text-right font-medium">
+                    Quiz pass rate
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {quizAnalytics.courses.map((course) => (
+                  <tr key={course.courseId}>
+                    <td className="px-4 py-3 font-medium">
+                      {course.courseTitle}
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      {formatMetric(course.averageScore)}
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      {formatMetric(course.passRate)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       {totalCourses === 0 ? (
         <div className="flex flex-col items-center justify-center py-16 text-center">
@@ -261,6 +347,10 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
       )}
     </div>
   );
+}
+
+function formatMetric(value: number | null) {
+  return value === null ? "—" : `${Math.round(value)}%`;
 }
 
 export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
