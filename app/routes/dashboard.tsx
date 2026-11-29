@@ -1,4 +1,4 @@
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import type { Route } from "./+types/dashboard";
 import { getUserEnrolledCourses } from "~/services/enrollmentService";
 import {
@@ -10,7 +10,10 @@ import {
 import { getCurrentUserId } from "~/lib/session";
 import { getUserById } from "~/services/userService";
 import {
+  getAnalyticsSummary,
   getCompletionAnalytics,
+  getCourseAnalytics,
+  listCourseOwners,
   getQuizPerformanceMetrics,
   type AnalyticsRange,
 } from "~/services/analyticsService";
@@ -21,6 +24,13 @@ import {
   CardHeader,
 } from "~/components/ui/card";
 import { Button } from "~/components/ui/button";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "~/components/ui/select";
 import { Skeleton } from "~/components/ui/skeleton";
 import {
   AlertTriangle,
@@ -42,7 +52,7 @@ export function meta() {
   ];
 }
 
-export async function loader({ request }: Route.LoaderArgs) {
+export async function loader({ request, url }: Route.LoaderArgs) {
   const currentUserId = await getCurrentUserId(request);
 
   if (!currentUserId) {
@@ -52,22 +62,32 @@ export async function loader({ request }: Route.LoaderArgs) {
   }
 
   const currentUser = getUserById(currentUserId);
+  if (!currentUser) {
+    throw data("Select a user from the DevUI panel to view your dashboard.", {
+      status: 401,
+    });
+  }
+  const isAdmin = currentUser.role === UserRole.Admin;
+  const isAnalyticsUser = isAdmin || currentUser.role === UserRole.Instructor;
+  const parsedInstructorId = Number(url.searchParams.get("instructor"));
+  const instructorId = isAdmin
+    ? Number.isInteger(parsedInstructorId) && parsedInstructorId > 0
+      ? parsedInstructorId
+      : null
+    : isAnalyticsUser
+      ? currentUserId
+      : null;
+  const view = url.searchParams.get("view") === "learning" ? "learning" : "analytics";
   const rangeParam = new URL(request.url).searchParams.get("range");
   const range: AnalyticsRange =
     rangeParam === "7d" || rangeParam === "30d" || rangeParam === "90d"
       ? rangeParam
       : "all";
-  const analytics =
-    currentUser?.role === UserRole.Instructor
-      ? getCompletionAnalytics(currentUserId)
-      : currentUser?.role === UserRole.Admin
-        ? getCompletionAnalytics()
-        : null;
+  const analytics = isAnalyticsUser
+    ? getCompletionAnalytics(instructorId)
+    : null;
   const quizAnalytics = analytics
-    ? getQuizPerformanceMetrics(
-        currentUser?.role === UserRole.Instructor ? currentUserId : null,
-        range
-      )
+    ? getQuizPerformanceMetrics(instructorId, range)
     : null;
 
   const enrolledCourses = getUserEnrolledCourses(currentUserId);
@@ -106,7 +126,13 @@ export async function loader({ request }: Route.LoaderArgs) {
   return {
     analytics,
     quizAnalytics,
-    isAdmin: currentUser?.role === UserRole.Admin,
+    isAnalyticsUser,
+    isAdmin,
+    instructorId,
+    view,
+    summary: isAnalyticsUser ? getAnalyticsSummary(instructorId) : null,
+    courses: isAnalyticsUser ? getCourseAnalytics(instructorId) : [],
+    instructors: isAdmin ? listCourseOwners() : [],
     inProgressCourses,
     completedCourses,
   };
@@ -155,23 +181,67 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
   const {
     analytics,
     quizAnalytics,
+    isAnalyticsUser,
     isAdmin,
+    instructorId,
+    view,
+    summary,
+    instructors,
     inProgressCourses,
     completedCourses,
   } = loaderData;
+  const [searchParams, setSearchParams] = useSearchParams();
 
-  if (analytics) {
+  function setInstructor(value: string) {
+    const next = new URLSearchParams(searchParams);
+    if (value === "all") next.delete("instructor");
+    else next.set("instructor", value);
+    next.delete("view");
+    setSearchParams(next);
+  }
+
+  const showAnalytics = isAnalyticsUser && view === "analytics";
+
+  if (analytics && showAnalytics) {
     const formatPercent = (value: number | null) =>
       value === null ? "—" : `${value}%`;
 
     return (
       <div className="mx-auto max-w-7xl p-6 lg:p-8">
-        <div className="mb-8">
+        {isAnalyticsUser && (
+          <div className="mb-6 flex gap-2 border-b">
+            <Link to={`/dashboard${instructorId ? `?instructor=${instructorId}` : ""}`} className="border-b-2 border-primary px-3 py-2 text-sm font-medium">Analytics</Link>
+            <Link to={`/dashboard?view=learning${instructorId ? `&instructor=${instructorId}` : ""}`} className="border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground">My Learning</Link>
+          </div>
+        )}
+        <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
+          <div>
           <h1 className="text-3xl font-bold">Analytics</h1>
           <p className="mt-1 text-muted-foreground">
-            Track learner completion across your courses
+            {isAdmin && instructorId === null
+              ? "Performance across every instructor on the platform."
+              : "Track learner performance across your courses."}
           </p>
+          </div>
+          {isAdmin && (
+            <Select value={instructorId === null ? "all" : String(instructorId)} onValueChange={setInstructor}>
+              <SelectTrigger aria-label="Instructor" className="w-56">
+                <SelectValue>{instructors.find((one) => one.id === instructorId)?.name ?? "All instructors"}</SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All instructors</SelectItem>
+                {instructors.map((one) => <SelectItem key={one.id} value={String(one.id)}>{one.name}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          )}
         </div>
+
+        {summary && (
+          <div className="mb-8 grid gap-4 sm:grid-cols-2">
+            <Card><CardContent className="p-6"><p className="text-sm text-muted-foreground">Unique students</p><p className="mt-2 text-3xl font-bold">{summary.uniqueStudents}</p></CardContent></Card>
+            <Card><CardContent className="p-6"><p className="text-sm text-muted-foreground">Course enrollments</p><p className="mt-2 text-3xl font-bold">{summary.totalEnrollments}</p></CardContent></Card>
+          </div>
+        )}
 
         <Card className="mb-8 max-w-sm">
           <CardContent className="p-6">
@@ -373,6 +443,13 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
 
   return (
     <div className="mx-auto max-w-7xl p-6 lg:p-8">
+      {isAnalyticsUser && (
+        <div className="mb-6 flex gap-2 border-b">
+          <Link to={`/dashboard${instructorId ? `?instructor=${instructorId}` : ""}`} className="border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground">Analytics</Link>
+          <Link to={`/dashboard?view=learning${instructorId ? `&instructor=${instructorId}` : ""}`} className="border-b-2 border-primary px-3 py-2 text-sm font-medium">My Learning</Link>
+        </div>
+      )}
+
       {/* Breadcrumb */}
       <nav className="mb-6 text-sm text-muted-foreground">
         <Link to="/" className="hover:text-foreground">
