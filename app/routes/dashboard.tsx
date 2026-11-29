@@ -269,12 +269,12 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
         )}
         <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
           <div>
-          <h1 className="text-3xl font-bold">Analytics</h1>
-          <p className="mt-1 text-muted-foreground">
-            {isAdmin && instructorId === null
-              ? "Performance across every instructor on the platform."
-              : "Track learner performance across your courses."}
-          </p>
+            <h1 className="text-3xl font-bold">Analytics</h1>
+            <p className="mt-1 text-muted-foreground">
+              {isAdmin && instructorId === null
+                ? "Performance across every instructor on the platform."
+                : "Track learner performance across your courses."}
+            </p>
           </div>
           <div className="flex flex-wrap gap-2">
             <Select
@@ -291,28 +291,28 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
                 <SelectItem value="all">All time</SelectItem>
               </SelectContent>
             </Select>
-          {isAdmin && (
+            {isAdmin && (
               <Select
                 value={instructorId === null ? "all" : String(instructorId)}
                 onValueChange={setInstructor}
               >
-              <SelectTrigger aria-label="Instructor" className="w-56">
+                <SelectTrigger aria-label="Instructor" className="w-56">
                   <SelectValue>
                     {instructors.find((one) => one.id === instructorId)?.name ??
                       "All instructors"}
                   </SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All instructors</SelectItem>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All instructors</SelectItem>
                   {instructors.map((one) => (
                     <SelectItem key={one.id} value={String(one.id)}>
                       {one.name}
                     </SelectItem>
                   ))}
-              </SelectContent>
-            </Select>
-          )}
-        </div>
+                </SelectContent>
+              </Select>
+            )}
+          </div>
         </div>
 
         {summary && (
@@ -421,8 +421,8 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
             </div>
             <div className="mt-2 flex items-center gap-3">
               <p className="text-3xl font-bold">
-              {formatRevenue(analytics.grossRevenueCents)}
-            </p>
+                {formatRevenue(analytics.grossRevenueCents)}
+              </p>
               <DeltaBadge
                 range={range}
                 value={analytics.grossRevenueCents}
@@ -605,7 +605,14 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
                         className="border-b last:border-0"
                       >
                         <td className="px-6 py-4 font-medium">
-                          {course.title}
+                          <Link
+                            to={`/dashboard/courses/${course.courseId}${
+                              analyticsParams.size ? `?${analyticsParams}` : ""
+                            }`}
+                            className="text-primary hover:underline"
+                          >
+                            {course.title}
+                          </Link>
                         </td>
                         {isAdmin && (
                           <td className="px-6 py-4 text-muted-foreground">

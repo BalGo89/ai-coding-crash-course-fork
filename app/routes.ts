@@ -9,6 +9,10 @@ export default [
   index("routes/home.tsx"),
   layout("routes/layout.app.tsx", [
     route("dashboard", "routes/dashboard.tsx"),
+    route(
+      "dashboard/courses/:courseId",
+      "routes/dashboard.courses.$courseId.tsx"
+    ),
     route("courses", "routes/courses.tsx"),
     route("courses/:slug", "routes/courses.$slug.tsx"),
     route("courses/:slug/:moduleId", "routes/courses.$slug.$moduleId.tsx"),
