@@ -359,7 +359,7 @@ export default function CourseDrilldown({ loaderData }: Route.ComponentProps) {
       <section className="mb-8 space-y-4">
         <div className="flex items-center justify-between gap-4">
           <div>
-            <h2 className="text-xl font-semibold">Lesson completion</h2>
+            <h2 className="text-xl font-semibold">Curriculum completion</h2>
             <p className="text-sm text-muted-foreground">
               Average progress: <Percent value={analytics.averageProgress} /> ·
               Cumulative · All-time
@@ -382,23 +382,45 @@ export default function CourseDrilldown({ loaderData }: Route.ComponentProps) {
           analytics.curriculum.map((module) => (
             <Card key={module.moduleId}>
               <CardHeader>
-                <div className="flex items-center gap-2">
-                  <BookOpen className="size-4 text-muted-foreground" />
-                  <h3 className="font-semibold">{module.moduleTitle}</h3>
+                <div className="flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-2">
+                    <BookOpen className="size-4 text-muted-foreground" />
+                    <h3 className="font-semibold">{module.moduleTitle}</h3>
+                  </div>
+                  <p className="text-sm text-muted-foreground">
+                    {module.completedStudents}/
+                    {analytics.totalEnrollmentCount} completed ·{" "}
+                    <Percent value={module.completionPercent} />
+                  </p>
                 </div>
+                {module.completionPercent !== null && (
+                  <div className="mt-3 h-2 overflow-hidden rounded-full bg-muted">
+                    <div
+                      className="h-full bg-primary"
+                      style={{ width: `${module.completionPercent}%` }}
+                    />
+                  </div>
+                )}
               </CardHeader>
               <CardContent className="space-y-3">
                 {module.lessons.map((lesson) => (
-                  <div
-                    key={lesson.lessonId}
-                    className="flex items-center justify-between gap-4 text-sm"
-                  >
-                    <span>{lesson.lessonTitle}</span>
-                    <span className="text-muted-foreground">
-                      {lesson.completedStudents}/
-                      {analytics.totalEnrollmentCount} completed ·{" "}
-                      <Percent value={lesson.completionPercent} />
-                    </span>
+                  <div key={lesson.lessonId}>
+                    <div className="flex items-center justify-between gap-4 text-sm">
+                      <span>{lesson.lessonTitle}</span>
+                      <span className="text-muted-foreground">
+                        {lesson.completedStudents}/
+                        {analytics.totalEnrollmentCount} completed ·{" "}
+                        <Percent value={lesson.completionPercent} />
+                      </span>
+                    </div>
+                    {lesson.completionPercent !== null && (
+                      <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted">
+                        <div
+                          className="h-full bg-primary"
+                          style={{ width: `${lesson.completionPercent}%` }}
+                        />
+                      </div>
+                    )}
                   </div>
                 ))}
               </CardContent>
@@ -424,30 +446,36 @@ export default function CourseDrilldown({ loaderData }: Route.ComponentProps) {
               <table className="w-full text-sm">
                 <thead className="border-b bg-muted/50 text-left">
                   <tr>
-                    <th className="px-4 py-3 font-medium">Quiz</th>
+                    <th className="px-4 py-3 font-medium">Title</th>
+                    <th className="px-4 py-3 font-medium">Lesson</th>
                     <th className="px-4 py-3 text-right font-medium">
-                      Students
+                      Threshold
                     </th>
                     <th className="px-4 py-3 text-right font-medium">
-                      Average
+                      Attempted / enrolled
+                    </th>
+                    <th className="px-4 py-3 text-right font-medium">
+                      Average best score
                     </th>
                     <th className="px-4 py-3 text-right font-medium">
                       Pass rate
                     </th>
                     <th className="px-4 py-3 text-right font-medium">
-                      Attempts
+                      Total attempts
                     </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y">
                   {analytics.quizPerformance.map((quiz) => (
                     <tr key={quiz.quizId}>
-                      <td className="px-4 py-3">
-                        <p className="font-medium">{quiz.quizTitle}</p>
-                        <p className="text-xs text-muted-foreground">
-                          {quiz.lessonTitle} · Passing score{" "}
-                          {quiz.passingScorePercent}%
-                        </p>
+                      <td className="px-4 py-3 font-medium">
+                        {quiz.quizTitle}
+                      </td>
+                      <td className="px-4 py-3 text-muted-foreground">
+                        {quiz.lessonTitle}
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        {quiz.passingScorePercent}%
                       </td>
                       <td className="px-4 py-3 text-right">
                         {quiz.attemptedStudents}/
