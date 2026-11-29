@@ -1,14 +1,33 @@
 import { Link } from "react-router";
 import type { Route } from "./+types/dashboard";
 import { getUserEnrolledCourses } from "~/services/enrollmentService";
-import { calculateProgress, getCompletedLessonCount, getTotalLessonCount, getNextIncompleteLesson } from "~/services/progressService";
+import {
+  calculateProgress,
+  getCompletedLessonCount,
+  getTotalLessonCount,
+  getNextIncompleteLesson,
+} from "~/services/progressService";
 import { getCurrentUserId } from "~/lib/session";
-import { Card, CardContent, CardFooter, CardHeader } from "~/components/ui/card";
+import { getUserById } from "~/services/userService";
+import { getCompletionAnalytics } from "~/services/analyticsService";
+import {
+  Card,
+  CardContent,
+  CardFooter,
+  CardHeader,
+} from "~/components/ui/card";
 import { Button } from "~/components/ui/button";
 import { Skeleton } from "~/components/ui/skeleton";
-import { AlertTriangle, BookOpen, CheckCircle2, GraduationCap, PlayCircle } from "lucide-react";
+import {
+  AlertTriangle,
+  BookOpen,
+  CheckCircle2,
+  GraduationCap,
+  PlayCircle,
+} from "lucide-react";
 import { CourseImage } from "~/components/course-image";
 import { data, isRouteErrorResponse } from "react-router";
+import { UserRole } from "~/db/schema";
 
 export function meta() {
   return [
@@ -25,6 +44,14 @@ export async function loader({ request }: Route.LoaderArgs) {
       status: 401,
     });
   }
+
+  const currentUser = getUserById(currentUserId);
+  const analytics =
+    currentUser?.role === UserRole.Instructor
+      ? getCompletionAnalytics(currentUserId)
+      : currentUser?.role === UserRole.Admin
+        ? getCompletionAnalytics()
+        : null;
 
   const enrolledCourses = getUserEnrolledCourses(currentUserId);
 
@@ -59,7 +86,12 @@ export async function loader({ request }: Route.LoaderArgs) {
   const completedCourses = coursesWithProgress.filter((c) => c.isCompleted);
   const inProgressCourses = coursesWithProgress.filter((c) => !c.isCompleted);
 
-  return { inProgressCourses, completedCourses };
+  return {
+    analytics,
+    isAdmin: currentUser?.role === UserRole.Admin,
+    inProgressCourses,
+    completedCourses,
+  };
 }
 
 function DashboardCardSkeleton() {
@@ -102,7 +134,140 @@ export function HydrateFallback() {
 }
 
 export default function Dashboard({ loaderData }: Route.ComponentProps) {
-  const { inProgressCourses, completedCourses } = loaderData;
+  const { analytics, isAdmin, inProgressCourses, completedCourses } =
+    loaderData;
+
+  if (analytics) {
+    const formatPercent = (value: number | null) =>
+      value === null ? "—" : `${value}%`;
+
+    return (
+      <div className="mx-auto max-w-7xl p-6 lg:p-8">
+        <div className="mb-8">
+          <h1 className="text-3xl font-bold">Analytics</h1>
+          <p className="mt-1 text-muted-foreground">
+            Track learner completion across your courses
+          </p>
+        </div>
+
+        {analytics.courses.length === 0 ? (
+          <Card>
+            <CardContent className="py-12 text-center">
+              <GraduationCap className="mx-auto mb-4 size-12 text-muted-foreground/50" />
+              <h2 className="text-lg font-medium">No analytics to show yet</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Published and archived courses will appear here.
+              </p>
+              {!isAdmin && (
+                <Link to="/instructor/new" className="mt-4 inline-block">
+                  <Button>Create your first course</Button>
+                </Link>
+              )}
+            </CardContent>
+          </Card>
+        ) : (
+          <div className="space-y-8">
+            <Card>
+              <CardHeader>
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <h2 className="font-semibold">Course completion</h2>
+                    <p className="mt-1 text-sm text-muted-foreground">
+                      Based on completed lesson progress
+                    </p>
+                  </div>
+                  <span className="rounded-full bg-muted px-2.5 py-1 text-xs font-medium">
+                    All-time
+                  </span>
+                </div>
+              </CardHeader>
+              <CardContent>
+                <div className="grid gap-6 sm:grid-cols-2">
+                  <div>
+                    <p className="text-sm text-muted-foreground">
+                      Full completion
+                    </p>
+                    <p className="mt-1 text-3xl font-bold">
+                      {formatPercent(analytics.completionRate)}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-sm text-muted-foreground">
+                      Average progress
+                    </p>
+                    <p className="mt-1 text-3xl font-bold">
+                      {formatPercent(analytics.averageProgress)}
+                    </p>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card className="overflow-hidden">
+              <CardHeader>
+                <h2 className="font-semibold">Course breakdown</h2>
+                <p className="text-sm text-muted-foreground">
+                  Cumulative completion for currently enrolled students
+                </p>
+              </CardHeader>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead className="border-y bg-muted/50 text-left">
+                    <tr>
+                      <th className="px-6 py-3 font-medium">Course</th>
+                      {isAdmin && (
+                        <th className="px-6 py-3 font-medium">Instructor</th>
+                      )}
+                      <th className="px-6 py-3 font-medium">Status</th>
+                      <th className="px-6 py-3 text-right font-medium">
+                        Enrollments
+                      </th>
+                      <th className="px-6 py-3 text-right font-medium">
+                        Full completion
+                      </th>
+                      <th className="px-6 py-3 text-right font-medium">
+                        Average progress
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {analytics.courses.map((course) => (
+                      <tr
+                        key={course.courseId}
+                        className="border-b last:border-0"
+                      >
+                        <td className="px-6 py-4 font-medium">
+                          {course.title}
+                        </td>
+                        {isAdmin && (
+                          <td className="px-6 py-4 text-muted-foreground">
+                            {course.instructorName}
+                          </td>
+                        )}
+                        <td className="px-6 py-4 capitalize text-muted-foreground">
+                          {course.status}
+                        </td>
+                        <td className="px-6 py-4 text-right">
+                          {course.enrollmentCount || "—"}
+                        </td>
+                        <td className="px-6 py-4 text-right font-medium">
+                          {formatPercent(course.completionRate)}
+                        </td>
+                        <td className="px-6 py-4 text-right font-medium">
+                          {formatPercent(course.averageProgress)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </Card>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   const totalCourses = inProgressCourses.length + completedCourses.length;
 
   return (
@@ -142,8 +307,14 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
               <h2 className="mb-4 text-xl font-semibold">In Progress</h2>
               <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
                 {inProgressCourses.map((course) => (
-                  <Card key={course.enrollmentId} className="flex flex-col overflow-hidden pt-0">
-                    <Link to={`/courses/${course.courseSlug}`} className="aspect-video overflow-hidden">
+                  <Card
+                    key={course.enrollmentId}
+                    className="flex flex-col overflow-hidden pt-0"
+                  >
+                    <Link
+                      to={`/courses/${course.courseSlug}`}
+                      className="aspect-video overflow-hidden"
+                    >
                       <CourseImage
                         src={course.coverImageUrl}
                         alt={course.courseTitle}
@@ -211,8 +382,14 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
               <h2 className="mb-4 text-xl font-semibold">Completed</h2>
               <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
                 {completedCourses.map((course) => (
-                  <Card key={course.enrollmentId} className="flex flex-col overflow-hidden pt-0">
-                    <Link to={`/courses/${course.courseSlug}`} className="relative aspect-video overflow-hidden">
+                  <Card
+                    key={course.enrollmentId}
+                    className="flex flex-col overflow-hidden pt-0"
+                  >
+                    <Link
+                      to={`/courses/${course.courseSlug}`}
+                      className="relative aspect-video overflow-hidden"
+                    >
                       <CourseImage
                         src={course.coverImageUrl}
                         alt={course.courseTitle}
@@ -236,9 +413,7 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
                     <CardContent className="flex-1">
                       <div className="flex items-center gap-2 text-sm text-green-600">
                         <CheckCircle2 className="size-4" />
-                        <span>
-                          Completed — {course.totalLessons} lessons
-                        </span>
+                        <span>Completed — {course.totalLessons} lessons</span>
                       </div>
                     </CardContent>
                     <CardFooter>
@@ -270,7 +445,10 @@ export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
   if (isRouteErrorResponse(error)) {
     if (error.status === 401) {
       title = "Sign in required";
-      message = typeof error.data === "string" ? error.data : "Please select a user from the DevUI panel.";
+      message =
+        typeof error.data === "string"
+          ? error.data
+          : "Please select a user from the DevUI panel.";
     } else {
       title = `Error ${error.status}`;
       message = typeof error.data === "string" ? error.data : error.statusText;
