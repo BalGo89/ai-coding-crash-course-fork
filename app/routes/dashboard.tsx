@@ -9,7 +9,11 @@ import {
 } from "~/services/progressService";
 import { getCurrentUserId } from "~/lib/session";
 import { getUserById } from "~/services/userService";
-import { getCompletionAnalytics } from "~/services/analyticsService";
+import {
+  getCompletionAnalytics,
+  getQuizPerformanceMetrics,
+  type AnalyticsRange,
+} from "~/services/analyticsService";
 import {
   Card,
   CardContent,
@@ -25,6 +29,7 @@ import {
   DollarSign,
   GraduationCap,
   PlayCircle,
+  Trophy,
 } from "lucide-react";
 import { CourseImage } from "~/components/course-image";
 import { data, isRouteErrorResponse } from "react-router";
@@ -47,12 +52,23 @@ export async function loader({ request }: Route.LoaderArgs) {
   }
 
   const currentUser = getUserById(currentUserId);
+  const rangeParam = new URL(request.url).searchParams.get("range");
+  const range: AnalyticsRange =
+    rangeParam === "7d" || rangeParam === "30d" || rangeParam === "90d"
+      ? rangeParam
+      : "all";
   const analytics =
     currentUser?.role === UserRole.Instructor
       ? getCompletionAnalytics(currentUserId)
       : currentUser?.role === UserRole.Admin
         ? getCompletionAnalytics()
         : null;
+  const quizAnalytics = analytics
+    ? getQuizPerformanceMetrics(
+        currentUser?.role === UserRole.Instructor ? currentUserId : null,
+        range
+      )
+    : null;
 
   const enrolledCourses = getUserEnrolledCourses(currentUserId);
 
@@ -89,6 +105,7 @@ export async function loader({ request }: Route.LoaderArgs) {
 
   return {
     analytics,
+    quizAnalytics,
     isAdmin: currentUser?.role === UserRole.Admin,
     inProgressCourses,
     completedCourses,
@@ -135,8 +152,13 @@ export function HydrateFallback() {
 }
 
 export default function Dashboard({ loaderData }: Route.ComponentProps) {
-  const { analytics, isAdmin, inProgressCourses, completedCourses } =
-    loaderData;
+  const {
+    analytics,
+    quizAnalytics,
+    isAdmin,
+    inProgressCourses,
+    completedCourses,
+  } = loaderData;
 
   if (analytics) {
     const formatPercent = (value: number | null) =>
@@ -167,6 +189,61 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
             </p>
           </CardContent>
         </Card>
+
+        {quizAnalytics && (
+          <section className="mb-8 space-y-6">
+            <div>
+              <h2 className="text-xl font-semibold">Quiz performance</h2>
+              <p className="text-sm text-muted-foreground">
+                Best attempt for each student and quiz
+              </p>
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Card>
+                <CardHeader className="flex-row items-center gap-3">
+                  <Trophy className="size-5 text-amber-500" />
+                  <span className="font-medium">Average score</span>
+                </CardHeader>
+                <CardContent>
+                  <p className="text-3xl font-bold">
+                    {formatMetric(quizAnalytics.averageScore)}
+                  </p>
+                </CardContent>
+              </Card>
+              <Card>
+                <CardHeader className="flex-row items-center gap-3">
+                  <Trophy className="size-5 text-amber-500" />
+                  <span className="font-medium">Pass rate</span>
+                </CardHeader>
+                <CardContent>
+                  <p className="text-3xl font-bold">
+                    {formatMetric(quizAnalytics.passRate)}
+                  </p>
+                </CardContent>
+              </Card>
+            </div>
+            <div className="overflow-x-auto rounded-lg border">
+              <table className="w-full text-sm">
+                <thead className="bg-muted/50 text-left">
+                  <tr>
+                    <th className="px-4 py-3 font-medium">Course</th>
+                    <th className="px-4 py-3 text-right font-medium">Average quiz score</th>
+                    <th className="px-4 py-3 text-right font-medium">Quiz pass rate</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y">
+                  {quizAnalytics.courses.map((course) => (
+                    <tr key={course.courseId}>
+                      <td className="px-4 py-3 font-medium">{course.courseTitle}</td>
+                      <td className="px-4 py-3 text-right">{formatMetric(course.averageScore)}</td>
+                      <td className="px-4 py-3 text-right">{formatMetric(course.passRate)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
 
         {analytics.courses.length === 0 ? (
           <Card>
@@ -460,6 +537,10 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
       )}
     </div>
   );
+}
+
+function formatMetric(value: number | null) {
+  return value === null ? "—" : `${Math.round(value)}%`;
 }
 
 function formatRevenue(cents: number): string {
