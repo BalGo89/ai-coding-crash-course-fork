@@ -9,8 +9,7 @@ import {
 } from "~/services/progressService";
 import { getCurrentUserId } from "~/lib/session";
 import { getUserById } from "~/services/userService";
-import { getCourseRevenue, getGrossRevenue } from "~/services/analyticsService";
-import { CourseStatus, UserRole } from "~/db/schema";
+import { getCompletionAnalytics } from "~/services/analyticsService";
 import {
   Card,
   CardContent,
@@ -29,6 +28,7 @@ import {
 } from "lucide-react";
 import { CourseImage } from "~/components/course-image";
 import { data, isRouteErrorResponse } from "react-router";
+import { UserRole } from "~/db/schema";
 
 export function meta() {
   return [
@@ -47,9 +47,12 @@ export async function loader({ request }: Route.LoaderArgs) {
   }
 
   const currentUser = getUserById(currentUserId);
-  if (!currentUser) {
-    throw data("The selected user could not be found.", { status: 401 });
-  }
+  const analytics =
+    currentUser?.role === UserRole.Instructor
+      ? getCompletionAnalytics(currentUserId)
+      : currentUser?.role === UserRole.Admin
+        ? getCompletionAnalytics()
+        : null;
 
   const enrolledCourses = getUserEnrolledCourses(currentUserId);
 
@@ -84,24 +87,12 @@ export async function loader({ request }: Route.LoaderArgs) {
   const completedCourses = coursesWithProgress.filter((c) => c.isCompleted);
   const inProgressCourses = coursesWithProgress.filter((c) => !c.isCompleted);
 
-  const analytics =
-    currentUser.role === UserRole.Instructor ||
-    currentUser.role === UserRole.Admin
-      ? {
-          grossRevenueCents: getGrossRevenue(
-            currentUser.role === UserRole.Instructor
-              ? currentUser.id
-              : undefined
-          ),
-          courses: getCourseRevenue(
-            currentUser.role === UserRole.Instructor
-              ? currentUser.id
-              : undefined
-          ),
-        }
-      : null;
-
-  return { inProgressCourses, completedCourses, analytics };
+  return {
+    analytics,
+    isAdmin: currentUser?.role === UserRole.Admin,
+    inProgressCourses,
+    completedCourses,
+  };
 }
 
 function DashboardCardSkeleton() {
@@ -144,7 +135,163 @@ export function HydrateFallback() {
 }
 
 export default function Dashboard({ loaderData }: Route.ComponentProps) {
-  const { inProgressCourses, completedCourses, analytics } = loaderData;
+  const { analytics, isAdmin, inProgressCourses, completedCourses } =
+    loaderData;
+
+  if (analytics) {
+    const formatPercent = (value: number | null) =>
+      value === null ? "—" : `${value}%`;
+
+    return (
+      <div className="mx-auto max-w-7xl p-6 lg:p-8">
+        <div className="mb-8">
+          <h1 className="text-3xl font-bold">Analytics</h1>
+          <p className="mt-1 text-muted-foreground">
+            Track learner completion across your courses
+          </p>
+        </div>
+
+        <Card className="mb-8 max-w-sm">
+          <CardContent className="p-6">
+            <div className="flex items-center justify-between">
+              <p className="text-sm font-medium text-muted-foreground">
+                Gross revenue
+              </p>
+              <DollarSign className="size-4 text-muted-foreground" />
+            </div>
+            <p className="mt-2 text-3xl font-bold">
+              {formatRevenue(analytics.grossRevenueCents)}
+            </p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Total paid · No platform fee
+            </p>
+          </CardContent>
+        </Card>
+
+        {analytics.courses.length === 0 ? (
+          <Card>
+            <CardContent className="py-12 text-center">
+              <GraduationCap className="mx-auto mb-4 size-12 text-muted-foreground/50" />
+              <h2 className="text-lg font-medium">No analytics to show yet</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Published and archived courses will appear here.
+              </p>
+              {!isAdmin && (
+                <Link to="/instructor/new" className="mt-4 inline-block">
+                  <Button>Create your first course</Button>
+                </Link>
+              )}
+            </CardContent>
+          </Card>
+        ) : (
+          <div className="space-y-8">
+            <Card>
+              <CardHeader>
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <h2 className="font-semibold">Course completion</h2>
+                    <p className="mt-1 text-sm text-muted-foreground">
+                      Based on completed lesson progress
+                    </p>
+                  </div>
+                  <span className="rounded-full bg-muted px-2.5 py-1 text-xs font-medium">
+                    All-time
+                  </span>
+                </div>
+              </CardHeader>
+              <CardContent>
+                <div className="grid gap-6 sm:grid-cols-2">
+                  <div>
+                    <p className="text-sm text-muted-foreground">
+                      Full completion
+                    </p>
+                    <p className="mt-1 text-3xl font-bold">
+                      {formatPercent(analytics.completionRate)}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-sm text-muted-foreground">
+                      Average progress
+                    </p>
+                    <p className="mt-1 text-3xl font-bold">
+                      {formatPercent(analytics.averageProgress)}
+                    </p>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card className="overflow-hidden">
+              <CardHeader>
+                <h2 className="font-semibold">Course breakdown</h2>
+                <p className="text-sm text-muted-foreground">
+                  Cumulative completion for currently enrolled students
+                </p>
+              </CardHeader>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead className="border-y bg-muted/50 text-left">
+                    <tr>
+                      <th className="px-6 py-3 font-medium">Course</th>
+                      {isAdmin && (
+                        <th className="px-6 py-3 font-medium">Instructor</th>
+                      )}
+                      <th className="px-6 py-3 font-medium">Status</th>
+                      <th className="px-6 py-3 text-right font-medium">
+                        Enrollments
+                      </th>
+                      <th className="px-6 py-3 text-right font-medium">
+                        Full completion
+                      </th>
+                      <th className="px-6 py-3 text-right font-medium">
+                        Average progress
+                      </th>
+                      <th className="px-6 py-3 text-right font-medium">
+                        Revenue
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {analytics.courses.map((course) => (
+                      <tr
+                        key={course.courseId}
+                        className="border-b last:border-0"
+                      >
+                        <td className="px-6 py-4 font-medium">
+                          {course.title}
+                        </td>
+                        {isAdmin && (
+                          <td className="px-6 py-4 text-muted-foreground">
+                            {course.instructorName}
+                          </td>
+                        )}
+                        <td className="px-6 py-4 capitalize text-muted-foreground">
+                          {course.status}
+                        </td>
+                        <td className="px-6 py-4 text-right">
+                          {course.enrollmentCount || "—"}
+                        </td>
+                        <td className="px-6 py-4 text-right font-medium">
+                          {formatPercent(course.completionRate)}
+                        </td>
+                        <td className="px-6 py-4 text-right font-medium">
+                          {formatPercent(course.averageProgress)}
+                        </td>
+                        <td className="px-6 py-4 text-right font-medium">
+                          {formatRevenue(course.grossRevenueCents)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </Card>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   const totalCourses = inProgressCourses.length + completedCourses.length;
 
   return (
@@ -159,236 +306,158 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
       </nav>
 
       <div className="mb-8">
-        <h1 className="text-3xl font-bold">
-          {analytics ? "Analytics" : "My Dashboard"}
-        </h1>
+        <h1 className="text-3xl font-bold">My Dashboard</h1>
         <p className="mt-1 text-muted-foreground">
-          {analytics
-            ? "Track course earnings and performance"
-            : "Track your learning progress"}
+          Track your learning progress
         </p>
       </div>
 
-      {analytics && (
-        <div className="mb-8 space-y-6">
-          <Card className="max-w-sm">
-            <CardContent className="p-6">
-              <div className="flex items-center justify-between">
-                <p className="text-sm font-medium text-muted-foreground">
-                  Gross revenue
-                </p>
-                <DollarSign className="size-4 text-muted-foreground" />
-              </div>
-              <p className="mt-2 text-3xl font-bold">
-                {formatRevenue(analytics.grossRevenueCents)}
-              </p>
-              <p className="mt-1 text-xs text-muted-foreground">
-                Total paid · No platform fee
-              </p>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <h2 className="text-lg font-semibold">Course breakdown</h2>
-            </CardHeader>
-            <CardContent className="p-0">
-              <div className="overflow-x-auto">
-                <table className="w-full">
-                  <thead>
-                    <tr className="border-b border-border bg-muted/50">
-                      <th className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                        Course
-                      </th>
-                      <th className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                        Status
-                      </th>
-                      <th className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                        Revenue
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {analytics.courses.map((course) => (
-                      <tr
-                        key={course.courseId}
-                        className="border-b border-border last:border-0"
-                      >
-                        <td className="px-4 py-3 text-sm font-medium">
-                          <Link
-                            to={`/courses/${course.slug}`}
-                            className="hover:underline"
-                          >
-                            {course.title}
-                          </Link>
-                        </td>
-                        <td className="px-4 py-3 text-sm capitalize text-muted-foreground">
-                          {course.status === CourseStatus.Archived
-                            ? "Archived"
-                            : "Published"}
-                        </td>
-                        <td className="px-4 py-3 text-sm font-medium">
-                          {formatRevenue(course.grossRevenueCents)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </CardContent>
-          </Card>
+      {totalCourses === 0 ? (
+        <div className="flex flex-col items-center justify-center py-16 text-center">
+          <GraduationCap className="mb-4 size-12 text-muted-foreground/50" />
+          <h2 className="text-lg font-medium">No enrolled courses</h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Browse the catalog to find courses and start learning.
+          </p>
+          <Link to="/courses" className="mt-4">
+            <Button>Browse Courses</Button>
+          </Link>
         </div>
-      )}
-
-      {!analytics &&
-        (totalCourses === 0 ? (
-          <div className="flex flex-col items-center justify-center py-16 text-center">
-            <GraduationCap className="mb-4 size-12 text-muted-foreground/50" />
-            <h2 className="text-lg font-medium">No enrolled courses</h2>
-            <p className="mt-1 text-sm text-muted-foreground">
-              Browse the catalog to find courses and start learning.
-            </p>
-            <Link to="/courses" className="mt-4">
-              <Button>Browse Courses</Button>
-            </Link>
-          </div>
-        ) : (
-          <div className="space-y-8">
-            {/* In Progress Courses */}
-            {inProgressCourses.length > 0 && (
-              <section>
-                <h2 className="mb-4 text-xl font-semibold">In Progress</h2>
-                <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-                  {inProgressCourses.map((course) => (
-                    <Card
-                      key={course.enrollmentId}
-                      className="flex flex-col overflow-hidden pt-0"
+      ) : (
+        <div className="space-y-8">
+          {/* In Progress Courses */}
+          {inProgressCourses.length > 0 && (
+            <section>
+              <h2 className="mb-4 text-xl font-semibold">In Progress</h2>
+              <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+                {inProgressCourses.map((course) => (
+                  <Card
+                    key={course.enrollmentId}
+                    className="flex flex-col overflow-hidden pt-0"
+                  >
+                    <Link
+                      to={`/courses/${course.courseSlug}`}
+                      className="aspect-video overflow-hidden"
                     >
+                      <CourseImage
+                        src={course.coverImageUrl}
+                        alt={course.courseTitle}
+                        className="h-full w-full object-cover transition-transform hover:scale-105"
+                      />
+                    </Link>
+                    <CardHeader>
                       <Link
                         to={`/courses/${course.courseSlug}`}
-                        className="aspect-video overflow-hidden"
+                        className="text-lg font-semibold leading-tight hover:text-primary"
                       >
-                        <CourseImage
-                          src={course.coverImageUrl}
-                          alt={course.courseTitle}
-                          className="h-full w-full object-cover transition-transform hover:scale-105"
-                        />
+                        {course.courseTitle}
                       </Link>
-                      <CardHeader>
-                        <Link
-                          to={`/courses/${course.courseSlug}`}
-                          className="text-lg font-semibold leading-tight hover:text-primary"
-                        >
-                          {course.courseTitle}
-                        </Link>
-                        <p className="line-clamp-2 text-sm text-muted-foreground">
-                          {course.courseDescription}
-                        </p>
-                      </CardHeader>
-                      <CardContent className="flex-1">
-                        <div className="mb-2 flex items-center justify-between text-sm">
-                          <span className="text-muted-foreground">
-                            {course.completedLessons} / {course.totalLessons}{" "}
-                            lessons
-                          </span>
-                          <span className="font-medium">
-                            {course.progress}%
-                          </span>
-                        </div>
-                        <div className="h-2 overflow-hidden rounded-full bg-muted">
-                          <div
-                            className="h-full rounded-full bg-primary transition-all"
-                            style={{ width: `${course.progress}%` }}
-                          />
-                        </div>
-                      </CardContent>
-                      <CardFooter>
-                        {course.nextLessonId ? (
-                          <Link
-                            to={`/courses/${course.courseSlug}/lessons/${course.nextLessonId}`}
-                            className="w-full"
-                          >
-                            <Button className="w-full" variant="outline">
-                              <PlayCircle className="mr-2 size-4" />
-                              Continue Learning
-                            </Button>
-                          </Link>
-                        ) : (
-                          <Link
-                            to={`/courses/${course.courseSlug}`}
-                            className="w-full"
-                          >
-                            <Button className="w-full" variant="outline">
-                              <BookOpen className="mr-2 size-4" />
-                              View Course
-                            </Button>
-                          </Link>
-                        )}
-                      </CardFooter>
-                    </Card>
-                  ))}
-                </div>
-              </section>
-            )}
-
-            {/* Completed Courses */}
-            {completedCourses.length > 0 && (
-              <section>
-                <h2 className="mb-4 text-xl font-semibold">Completed</h2>
-                <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-                  {completedCourses.map((course) => (
-                    <Card
-                      key={course.enrollmentId}
-                      className="flex flex-col overflow-hidden pt-0"
-                    >
-                      <Link
-                        to={`/courses/${course.courseSlug}`}
-                        className="relative aspect-video overflow-hidden"
-                      >
-                        <CourseImage
-                          src={course.coverImageUrl}
-                          alt={course.courseTitle}
-                          className="h-full w-full object-cover transition-transform hover:scale-105"
+                      <p className="line-clamp-2 text-sm text-muted-foreground">
+                        {course.courseDescription}
+                      </p>
+                    </CardHeader>
+                    <CardContent className="flex-1">
+                      <div className="mb-2 flex items-center justify-between text-sm">
+                        <span className="text-muted-foreground">
+                          {course.completedLessons} / {course.totalLessons}{" "}
+                          lessons
+                        </span>
+                        <span className="font-medium">{course.progress}%</span>
+                      </div>
+                      <div className="h-2 overflow-hidden rounded-full bg-muted">
+                        <div
+                          className="h-full rounded-full bg-primary transition-all"
+                          style={{ width: `${course.progress}%` }}
                         />
-                        <div className="absolute inset-0 flex items-center justify-center bg-black/30">
-                          <CheckCircle2 className="size-12 text-white" />
-                        </div>
-                      </Link>
-                      <CardHeader>
+                      </div>
+                    </CardContent>
+                    <CardFooter>
+                      {course.nextLessonId ? (
                         <Link
-                          to={`/courses/${course.courseSlug}`}
-                          className="text-lg font-semibold leading-tight hover:text-primary"
+                          to={`/courses/${course.courseSlug}/lessons/${course.nextLessonId}`}
+                          className="w-full"
                         >
-                          {course.courseTitle}
+                          <Button className="w-full" variant="outline">
+                            <PlayCircle className="mr-2 size-4" />
+                            Continue Learning
+                          </Button>
                         </Link>
-                        <p className="line-clamp-2 text-sm text-muted-foreground">
-                          {course.courseDescription}
-                        </p>
-                      </CardHeader>
-                      <CardContent className="flex-1">
-                        <div className="flex items-center gap-2 text-sm text-green-600">
-                          <CheckCircle2 className="size-4" />
-                          <span>Completed — {course.totalLessons} lessons</span>
-                        </div>
-                      </CardContent>
-                      <CardFooter>
+                      ) : (
                         <Link
                           to={`/courses/${course.courseSlug}`}
                           className="w-full"
                         >
                           <Button className="w-full" variant="outline">
                             <BookOpen className="mr-2 size-4" />
-                            Review Course
+                            View Course
                           </Button>
                         </Link>
-                      </CardFooter>
-                    </Card>
-                  ))}
-                </div>
-              </section>
-            )}
-          </div>
-        ))}
+                      )}
+                    </CardFooter>
+                  </Card>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* Completed Courses */}
+          {completedCourses.length > 0 && (
+            <section>
+              <h2 className="mb-4 text-xl font-semibold">Completed</h2>
+              <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+                {completedCourses.map((course) => (
+                  <Card
+                    key={course.enrollmentId}
+                    className="flex flex-col overflow-hidden pt-0"
+                  >
+                    <Link
+                      to={`/courses/${course.courseSlug}`}
+                      className="relative aspect-video overflow-hidden"
+                    >
+                      <CourseImage
+                        src={course.coverImageUrl}
+                        alt={course.courseTitle}
+                        className="h-full w-full object-cover transition-transform hover:scale-105"
+                      />
+                      <div className="absolute inset-0 flex items-center justify-center bg-black/30">
+                        <CheckCircle2 className="size-12 text-white" />
+                      </div>
+                    </Link>
+                    <CardHeader>
+                      <Link
+                        to={`/courses/${course.courseSlug}`}
+                        className="text-lg font-semibold leading-tight hover:text-primary"
+                      >
+                        {course.courseTitle}
+                      </Link>
+                      <p className="line-clamp-2 text-sm text-muted-foreground">
+                        {course.courseDescription}
+                      </p>
+                    </CardHeader>
+                    <CardContent className="flex-1">
+                      <div className="flex items-center gap-2 text-sm text-green-600">
+                        <CheckCircle2 className="size-4" />
+                        <span>Completed — {course.totalLessons} lessons</span>
+                      </div>
+                    </CardContent>
+                    <CardFooter>
+                      <Link
+                        to={`/courses/${course.courseSlug}`}
+                        className="w-full"
+                      >
+                        <Button className="w-full" variant="outline">
+                          <BookOpen className="mr-2 size-4" />
+                          Review Course
+                        </Button>
+                      </Link>
+                    </CardFooter>
+                  </Card>
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
+      )}
     </div>
   );
 }
