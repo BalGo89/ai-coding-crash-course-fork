@@ -295,6 +295,8 @@ describe("getCourseDrilldownAnalytics", () => {
       },
     ]);
     expect(analytics.quizPerformance).toEqual([]);
+    expect(analytics.quizAverageScore).toBeNull();
+    expect(analytics.quizPassRate).toBeNull();
     expect(analytics.completionRate).toBeNull();
     expect(analytics.averageProgress).toBeNull();
   });
@@ -511,7 +513,60 @@ describe("getCourseDrilldownAnalytics", () => {
           attemptCount: 2,
         },
       ],
+      quizAverageScore: 90,
+      quizPassRate: 100,
     });
+  });
+
+  it("provides revenue and enrollment trends scoped to the course", () => {
+    const { user, instructor, course, category } = seedBaseData(testDb);
+    const otherCourse = addCourse(
+      "Other Trend Course",
+      instructor.id,
+      category.id
+    );
+    const now = new Date("2026-02-15T12:00:00.000Z");
+    testDb
+      .insert(schema.purchases)
+      .values([
+        {
+          userId: user.id,
+          courseId: course.id,
+          amountPaid: 2_000,
+          createdAt: "2026-02-11T12:00:00.000Z",
+        },
+        {
+          userId: user.id,
+          courseId: otherCourse.id,
+          amountPaid: 9_000,
+          createdAt: "2026-02-11T12:00:00.000Z",
+        },
+      ])
+      .run();
+    testDb
+      .insert(schema.enrollments)
+      .values({
+        userId: user.id,
+        courseId: course.id,
+        enrolledAt: "2026-02-12T12:00:00.000Z",
+      })
+      .run();
+
+    const analytics = getCourseDrilldownAnalytics(course.id, "7d", now);
+
+    expect(analytics.trends).toContainEqual({
+      date: "2026-02-11",
+      revenueCents: 2_000,
+      enrollments: 0,
+    });
+    expect(analytics.trends).toContainEqual({
+      date: "2026-02-12",
+      revenueCents: 0,
+      enrollments: 1,
+    });
+    expect(analytics.trends).not.toContainEqual(
+      expect.objectContaining({ revenueCents: 9_000 })
+    );
   });
 });
 

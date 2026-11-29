@@ -7,12 +7,9 @@ import {
   uniqueIndex,
   type AnySQLiteColumn,
 } from "drizzle-orm/sqlite-core";
+import { UserRole } from "~/lib/user-role";
 
-export enum UserRole {
-  Student = "student",
-  Instructor = "instructor",
-  Admin = "admin",
-}
+export { UserRole };
 
 export enum CourseStatus {
   Draft = "draft",

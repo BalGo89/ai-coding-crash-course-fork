@@ -14,6 +14,7 @@ import {
   getCourseDrilldownAnalytics,
   type AnalyticsRange,
 } from "~/services/analyticsService";
+import { parseAnalyticsRange, withAnalyticsRange } from "~/lib/analytics";
 import { formatPrice } from "~/lib/utils";
 import { Card, CardContent, CardHeader } from "~/components/ui/card";
 import { Button } from "~/components/ui/button";
@@ -26,6 +27,7 @@ import {
 } from "~/components/ui/select";
 import { Skeleton } from "~/components/ui/skeleton";
 import { StarRating } from "~/components/star-rating";
+import { AnalyticsChartCard } from "~/components/analytics-chart-card";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -36,6 +38,7 @@ import {
   Globe,
   MessageCircle,
   Ticket,
+  Trophy,
   Users,
 } from "lucide-react";
 
@@ -63,11 +66,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
 
   const access = await requireStaff(request, courseId);
   const searchParams = new URL(request.url).searchParams;
-  const rangeParam = searchParams.get("range");
-  const range: AnalyticsRange =
-    rangeParam === "7d" || rangeParam === "30d" || rangeParam === "90d"
-      ? rangeParam
-      : "all";
+  const range = parseAnalyticsRange(searchParams.get("range"));
   const instructorParam = Number(searchParams.get("instructor"));
   const instructorId =
     access.isAdmin && Number.isInteger(instructorParam) && instructorParam > 0
@@ -137,13 +136,6 @@ export default function CourseDrilldown({ loaderData }: Route.ComponentProps) {
   if (range !== "all") query.set("range", range);
   const dashboardUrl = `/dashboard${query.size ? `?${query}` : ""}`;
 
-  function setRange(value: AnalyticsRange) {
-    const next = new URLSearchParams(searchParams);
-    if (value === "all") next.delete("range");
-    else next.set("range", value);
-    setSearchParams(next);
-  }
-
   const rangeLabel =
     range === "all" ? "All time" : `Last ${Number.parseInt(range, 10)} days`;
 
@@ -166,7 +158,11 @@ export default function CourseDrilldown({ loaderData }: Route.ComponentProps) {
         <div className="flex flex-wrap gap-2">
           <Select
             value={range}
-            onValueChange={(value) => setRange(value as AnalyticsRange)}
+            onValueChange={(value) =>
+              setSearchParams(
+                withAnalyticsRange(searchParams, value as AnalyticsRange)
+              )
+            }
           >
             <SelectTrigger aria-label="Time range" className="w-36">
               <SelectValue />
@@ -196,7 +192,7 @@ export default function CourseDrilldown({ loaderData }: Route.ComponentProps) {
         </div>
       </div>
 
-      <div className="mb-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="mb-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <MetricCard
           label="Gross revenue"
           value={formatPrice(analytics.grossRevenueCents)}
@@ -212,6 +208,18 @@ export default function CourseDrilldown({ loaderData }: Route.ComponentProps) {
               : `${analytics.totalEnrollmentCount} enrolled all time`
           }
           icon={<Users className="size-4 text-muted-foreground" />}
+        />
+        <MetricCard
+          label="Average quiz score"
+          value={formatMetric(analytics.quizAverageScore)}
+          detail="Best attempt per student and quiz"
+          icon={<Trophy className="size-4 text-muted-foreground" />}
+        />
+        <MetricCard
+          label="Quiz pass rate"
+          value={formatMetric(analytics.quizPassRate)}
+          detail="Best attempt per student and quiz"
+          icon={<Trophy className="size-4 text-muted-foreground" />}
         />
         <MetricCard
           label="Full completion"
@@ -244,6 +252,27 @@ export default function CourseDrilldown({ loaderData }: Route.ComponentProps) {
             </p>
           </CardContent>
         </Card>
+      </div>
+
+      <div className="mb-8 grid gap-4 md:grid-cols-2">
+        <AnalyticsChartCard
+          title="Revenue over time"
+          description="Gross revenue in each period"
+          data={analytics.trends}
+          metric="revenueCents"
+          color="var(--chart-1)"
+          formatValue={formatPrice}
+          formatAxisValue={formatCompactPrice}
+        />
+        <AnalyticsChartCard
+          title="Enrollments over time"
+          description="New course enrollments in each period"
+          data={analytics.trends}
+          metric="enrollments"
+          color="var(--chart-2)"
+          formatValue={(value) => value.toLocaleString("en-US")}
+          formatAxisValue={(value) => value.toLocaleString("en-US")}
+        />
       </div>
 
       <section className="mb-8 grid gap-4 lg:grid-cols-3">
@@ -500,6 +529,19 @@ export default function CourseDrilldown({ loaderData }: Route.ComponentProps) {
       </section>
     </div>
   );
+}
+
+function formatMetric(value: number | null) {
+  return value === null ? "—" : `${Math.round(value)}%`;
+}
+
+function formatCompactPrice(cents: number) {
+  return new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: "USD",
+    notation: "compact",
+    maximumFractionDigits: 1,
+  }).format(cents / 100);
 }
 
 export function ErrorBoundary() {
