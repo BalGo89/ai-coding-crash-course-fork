@@ -1,4 +1,4 @@
-import { and, asc, count, eq, inArray, or, sql } from "drizzle-orm";
+import { and, asc, count, eq, inArray, sql } from "drizzle-orm";
 import { db } from "~/db";
 import { getUnansweredQuestions } from "~/services/commentService";
 import {
@@ -17,6 +17,9 @@ import {
   users,
 } from "~/db/schema";
 import { COUNTRIES, getDiscountForCountry } from "~/lib/ppp";
+import type { AnalyticsRange } from "~/lib/analytics";
+
+export type { AnalyticsRange } from "~/lib/analytics";
 
 export type CompletionMetrics = {
   completionRate: number | null;
@@ -28,7 +31,10 @@ type StudentProgress = {
   completedLessons: number;
 };
 
-const eligibleStatuses = [CourseStatus.Published, CourseStatus.Archived];
+const analyticsCourseStatuses = [
+  CourseStatus.Published,
+  CourseStatus.Archived,
+];
 
 function rate(value: number): number {
   return Math.round(value * 100);
@@ -117,7 +123,7 @@ export function getCompletionAnalytics(
   now = new Date()
 ) {
   const conditions = [
-    inArray(courses.status, [CourseStatus.Published, CourseStatus.Archived]),
+    inArray(courses.status, analyticsCourseStatuses),
   ];
   if (instructorId !== null) {
     conditions.push(eq(courses.instructorId, instructorId));
@@ -209,7 +215,7 @@ export function getGrossRevenue(
   now = new Date(),
   previous = false
 ): number {
-  const conditions = [inArray(courses.status, eligibleStatuses)];
+  const conditions = [inArray(courses.status, analyticsCourseStatuses)];
   if (instructorId !== undefined) {
     conditions.push(eq(courses.instructorId, instructorId));
   }
@@ -241,7 +247,7 @@ export function getCourseRevenue(
   range: AnalyticsRange = "all",
   now = new Date()
 ) {
-  const conditions = [inArray(courses.status, eligibleStatuses)];
+  const conditions = [inArray(courses.status, analyticsCourseStatuses)];
   if (instructorId !== undefined) {
     conditions.push(eq(courses.instructorId, instructorId));
   }
@@ -273,14 +279,6 @@ export function getCourseRevenue(
       grossRevenueCents: Number(course.grossRevenueCents),
     }));
 }
-
-export type AnalyticsRange = "7d" | "30d" | "90d" | "all";
-
-type BestAttempt = {
-  courseId: number;
-  score: number;
-  passed: boolean;
-};
 
 export type QuizPerformanceMetrics = {
   averageScore: number | null;
@@ -325,11 +323,22 @@ export function getAnalyticsTrends(
   range: AnalyticsRange = "all",
   now = new Date()
 ): AnalyticsTrendPoint[] {
+  return getScopedAnalyticsTrends({ instructorId }, range, now);
+}
+
+function getScopedAnalyticsTrends(
+  scope: { instructorId: number | null } | { courseId: number },
+  range: AnalyticsRange,
+  now: Date
+): AnalyticsTrendPoint[] {
   const start = rangeStart(range, now);
 
-  const courseConditions = [inArray(courses.status, eligibleStatuses)];
-  if (instructorId !== null) {
-    courseConditions.push(eq(courses.instructorId, instructorId));
+  const courseConditions =
+    "courseId" in scope
+      ? [eq(courses.id, scope.courseId)]
+      : [inArray(courses.status, analyticsCourseStatuses)];
+  if (!("courseId" in scope) && scope.instructorId !== null) {
+    courseConditions.push(eq(courses.instructorId, scope.instructorId));
   }
   const revenueRows = db
     .select({ amount: purchases.amountPaid, createdAt: purchases.createdAt })
@@ -414,7 +423,7 @@ function periodDelta(
   return Math.round(((current - previous) / previous) * 100);
 }
 
-function summarize(attempts: BestAttempt[]) {
+function summarize(attempts: { score: number; passed: boolean }[]) {
   if (attempts.length === 0) {
     return { averageScore: null, passRate: null };
   }
@@ -430,16 +439,51 @@ function summarize(attempts: BestAttempt[]) {
   };
 }
 
+function selectBestQuizAttempts<
+  T extends {
+    userId: number;
+    quizId: number;
+    score: number;
+    passed: boolean;
+    attemptedAt: string;
+  },
+>(
+  attempts: T[],
+  windowStart: Date | null,
+  windowEnd: Date,
+  inclusiveEnd = true
+) {
+  const selected = new Map<string, T>();
+  for (const attempt of attempts) {
+    const attemptedAt = new Date(attempt.attemptedAt);
+    if (
+      windowStart &&
+      (attemptedAt < windowStart ||
+        (inclusiveEnd ? attemptedAt > windowEnd : attemptedAt >= windowEnd))
+    ) {
+      continue;
+    }
+
+    const key = `${attempt.userId}:${attempt.quizId}`;
+    const current = selected.get(key);
+    if (
+      !current ||
+      attempt.score > current.score ||
+      (attempt.score === current.score && attempt.passed && !current.passed)
+    ) {
+      selected.set(key, attempt);
+    }
+  }
+  return [...selected.values()];
+}
+
 export function getQuizPerformanceMetrics(
   instructorId: number | null,
   range: AnalyticsRange = "all",
   now = new Date()
 ): QuizPerformanceMetrics {
   const courseConditions = [
-    or(
-      eq(courses.status, CourseStatus.Published),
-      eq(courses.status, CourseStatus.Archived)
-    )!,
+    inArray(courses.status, analyticsCourseStatuses),
   ];
   if (instructorId !== null) {
     courseConditions.push(eq(courses.instructorId, instructorId));
@@ -482,41 +526,11 @@ export function getQuizPerformanceMetrics(
   const priorStart = start
     ? new Date(start.getTime() - (now.getTime() - start.getTime()))
     : null;
-  const bestAttempts = (
-    windowStart: Date | null,
-    windowEnd: Date,
-    inclusiveEnd = true
-  ) => {
-    const selected = new Map<string, BestAttempt>();
-    for (const attempt of attempts) {
-      const attemptedAt = new Date(attempt.attemptedAt);
-      if (
-        windowStart &&
-        (attemptedAt < windowStart ||
-          (inclusiveEnd ? attemptedAt > windowEnd : attemptedAt >= windowEnd))
-      ) {
-        continue;
-      }
-
-      const key = `${attempt.userId}:${attempt.quizId}`;
-      const current = selected.get(key);
-      if (
-        !current ||
-        attempt.score > current.score ||
-        (attempt.score === current.score && attempt.passed && !current.passed)
-      ) {
-        selected.set(key, {
-          courseId: attempt.courseId,
-          score: attempt.score,
-          passed: attempt.passed,
-        });
-      }
-    }
-    return [...selected.values()];
-  };
-  const selectedAttempts = bestAttempts(start, now);
+  const selectedAttempts = selectBestQuizAttempts(attempts, start, now);
   const priorAttempts =
-    start && priorStart ? bestAttempts(priorStart, start, false) : [];
+    start && priorStart
+      ? selectBestQuizAttempts(attempts, priorStart, start, false)
+      : [];
   const currentSummary = summarize(selectedAttempts);
   const priorSummary = summarize(priorAttempts);
 
@@ -546,13 +560,11 @@ export function getQuizPerformanceMetrics(
   };
 }
 
-const analyticsStatuses = [CourseStatus.Published, CourseStatus.Archived];
-
 function scopeCourses(instructorId: number | null) {
   return instructorId === null
-    ? inArray(courses.status, analyticsStatuses)
+    ? inArray(courses.status, analyticsCourseStatuses)
     : and(
-        inArray(courses.status, analyticsStatuses),
+        inArray(courses.status, analyticsCourseStatuses),
         eq(courses.instructorId, instructorId)
       );
 }
@@ -655,7 +667,7 @@ export function listCourseOwners() {
     .selectDistinct({ id: users.id, name: users.name })
     .from(users)
     .innerJoin(courses, eq(courses.instructorId, users.id))
-    .where(inArray(courses.status, analyticsStatuses))
+    .where(inArray(courses.status, analyticsCourseStatuses))
     .orderBy(users.name)
     .all();
 }
@@ -671,7 +683,7 @@ export type RatingSummary = {
  */
 export function getRatingSummary(instructorId: number | null): RatingSummary {
   const conditions = [
-    inArray(courses.status, [CourseStatus.Published, CourseStatus.Archived]),
+    inArray(courses.status, analyticsCourseStatuses),
   ];
 
   if (instructorId !== null) {
@@ -700,6 +712,28 @@ export function getRatingSummary(instructorId: number | null): RatingSummary {
 
 export function getUnansweredQuestionCount(instructorId: number | null) {
   return getUnansweredQuestions(instructorId).length;
+}
+
+export type AnalyticsScope = {
+  instructorId: number | null;
+  range?: AnalyticsRange;
+  now?: Date;
+};
+
+export function getDashboardAnalytics({
+  instructorId,
+  range = "all",
+  now = new Date(),
+}: AnalyticsScope) {
+  return {
+    completion: getCompletionAnalytics(instructorId, range, now),
+    quiz: getQuizPerformanceMetrics(instructorId, range, now),
+    trends: getAnalyticsTrends(instructorId, range, now),
+    rating: getRatingSummary(instructorId),
+    unansweredQuestions: getUnansweredQuestionCount(instructorId),
+    summary: getAnalyticsSummary(instructorId, range, now),
+    courses: getCourseAnalytics(instructorId, range, now),
+  };
 }
 
 export type CourseDrilldownAnalytics = {
@@ -747,6 +781,9 @@ export type CourseDrilldownAnalytics = {
     passRatePercent: number | null;
     attemptCount: number;
   }[];
+  quizAverageScore: number | null;
+  quizPassRate: number | null;
+  trends: AnalyticsTrendPoint[];
   ratingAverage: number | null;
   ratingCount: number;
   unansweredQuestionCount: number;
@@ -964,31 +1001,24 @@ export function getCourseDrilldownAnalytics(
           })
           .from(quizAttempts)
           .where(inArray(quizAttempts.quizId, quizIds))
-          .all()
-          .filter(
-            ({ attemptedAt }) =>
-              !start ||
-              (new Date(attemptedAt) >= start && new Date(attemptedAt) <= now)
-          );
+          .all();
+  const attemptsInWindow = attempts.filter(({ attemptedAt }) => {
+    const attempted = new Date(attemptedAt);
+    return (!start || attempted >= start) && attempted <= now;
+  });
+  const selectedBestAttempts = selectBestQuizAttempts(
+    attempts,
+    start,
+    now
+  );
   const quizPerformance = courseQuizzes.map((quiz) => {
-    const quizAttemptsInWindow = attempts.filter(
+    const quizAttemptsInWindow = attemptsInWindow.filter(
       ({ quizId }) => quizId === quiz.quizId
     );
-    const bestAttempts = new Map<number, { score: number; passed: boolean }>();
-    for (const attempt of quizAttemptsInWindow) {
-      const current = bestAttempts.get(attempt.userId);
-      if (
-        !current ||
-        attempt.score > current.score ||
-        (attempt.score === current.score && attempt.passed && !current.passed)
-      ) {
-        bestAttempts.set(attempt.userId, {
-          score: attempt.score,
-          passed: attempt.passed,
-        });
-      }
-    }
-    const selected = [...bestAttempts.values()];
+    const selected = selectedBestAttempts.filter(
+      ({ quizId }) => quizId === quiz.quizId
+    );
+    const summary = summarize(selected);
     return {
       quizId: quiz.quizId,
       quizTitle: quiz.quizTitle,
@@ -996,21 +1026,11 @@ export function getCourseDrilldownAnalytics(
       passingScorePercent: Math.round(quiz.passingScore * 100),
       attemptedStudents: selected.length,
       averageScorePercent:
-        selected.length === 0
+        summary.averageScore === null
           ? null
-          : Math.round(
-              (selected.reduce((sum, attempt) => sum + attempt.score, 0) /
-                selected.length) *
-                100
-            ),
+          : Math.round(summary.averageScore),
       passRatePercent:
-        selected.length === 0
-          ? null
-          : Math.round(
-              (selected.filter(({ passed }) => passed).length /
-                selected.length) *
-                100
-            ),
+        summary.passRate === null ? null : Math.round(summary.passRate),
       attemptCount: quizAttemptsInWindow.length,
     };
   });
@@ -1028,6 +1048,7 @@ export function getCourseDrilldownAnalytics(
       ).length
     : 0;
   const completion = metrics(progress.lessonCount, progress.students);
+  const quizSummary = summarize(selectedBestAttempts);
 
   return {
     enrollmentCount,
@@ -1052,6 +1073,9 @@ export function getCourseDrilldownAnalytics(
     ),
     curriculum,
     quizPerformance,
+    quizAverageScore: quizSummary.averageScore,
+    quizPassRate: quizSummary.passRate,
+    trends: getScopedAnalyticsTrends({ courseId }, range, now),
     ratingAverage:
       rating?.average === null || rating?.average === undefined
         ? null

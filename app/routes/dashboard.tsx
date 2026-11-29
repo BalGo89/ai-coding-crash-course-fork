@@ -11,16 +11,11 @@ import { getCurrentUserId } from "~/lib/session";
 import { getUserById } from "~/services/userService";
 import { getCourseRatingSummaries } from "~/services/courseRatingService";
 import {
-  getAnalyticsSummary,
-  getCompletionAnalytics,
-  getCourseAnalytics,
+  getDashboardAnalytics,
   listCourseOwners,
-  getQuizPerformanceMetrics,
-  getRatingSummary,
-  getUnansweredQuestionCount,
-  getAnalyticsTrends,
   type AnalyticsRange,
 } from "~/services/analyticsService";
+import { parseAnalyticsRange, withAnalyticsRange } from "~/lib/analytics";
 import {
   Card,
   CardContent,
@@ -50,7 +45,7 @@ import {
 } from "lucide-react";
 import { CourseImage } from "~/components/course-image";
 import { data, isRouteErrorResponse } from "react-router";
-import { UserRole } from "~/db/schema";
+import { UserRole } from "~/lib/user-role";
 
 export function meta() {
   return [
@@ -86,15 +81,18 @@ export async function loader({ request, url }: Route.LoaderArgs) {
       : null;
   const view =
     url.searchParams.get("view") === "learning" ? "learning" : "analytics";
-  const rangeParam = new URL(request.url).searchParams.get("range");
-  const range: AnalyticsRange =
-    rangeParam === "7d" || rangeParam === "30d" || rangeParam === "90d"
-      ? rangeParam
-      : "all";
+  const range = parseAnalyticsRange(url.searchParams.get("range"));
   const now = new Date();
-  const completionAnalytics = isAnalyticsUser
-    ? getCompletionAnalytics(instructorId, range, now)
+  const dashboardAnalytics = isAnalyticsUser
+    ? getDashboardAnalytics({ instructorId, range, now })
     : null;
+  const completionAnalytics = dashboardAnalytics?.completion ?? null;
+  const quizAnalytics = completionAnalytics
+    ? (dashboardAnalytics?.quiz ?? null)
+    : null;
+  const quizByCourse = new Map(
+    quizAnalytics?.courses.map((course) => [course.courseId, course]) ?? []
+  );
   const ratingSummaries = getCourseRatingSummaries(
     completionAnalytics?.courses.map((course) => course.courseId) ?? []
   );
@@ -105,16 +103,14 @@ export async function loader({ request, url }: Route.LoaderArgs) {
           ...course,
           ratingAverage: ratingSummaries.get(course.courseId)?.average ?? null,
           ratingCount: ratingSummaries.get(course.courseId)?.count ?? 0,
+          averageQuizScore:
+            quizByCourse.get(course.courseId)?.averageScore ?? null,
+          quizPassRate: quizByCourse.get(course.courseId)?.passRate ?? null,
         })),
       }
     : null;
-  const quizAnalytics = analytics
-    ? getQuizPerformanceMetrics(instructorId, range, now)
-    : null;
-  const ratingSummary = isAnalyticsUser ? getRatingSummary(instructorId) : null;
-  const unansweredQuestions = isAnalyticsUser
-    ? getUnansweredQuestionCount(instructorId)
-    : 0;
+  const ratingSummary = dashboardAnalytics?.rating ?? null;
+  const unansweredQuestions = dashboardAnalytics?.unansweredQuestions ?? 0;
 
   const enrolledCourses = getUserEnrolledCourses(currentUserId);
 
@@ -152,7 +148,7 @@ export async function loader({ request, url }: Route.LoaderArgs) {
   return {
     analytics,
     quizAnalytics,
-    trends: isAnalyticsUser ? getAnalyticsTrends(instructorId, range, now) : [],
+    trends: dashboardAnalytics?.trends ?? [],
     range,
     ratingSummary,
     unansweredQuestions,
@@ -160,12 +156,8 @@ export async function loader({ request, url }: Route.LoaderArgs) {
     isAdmin,
     instructorId,
     view,
-    summary: isAnalyticsUser
-      ? getAnalyticsSummary(instructorId, range, now)
-      : null,
-    courses: isAnalyticsUser
-      ? getCourseAnalytics(instructorId, range, now)
-      : [],
+    summary: dashboardAnalytics?.summary ?? null,
+    courses: dashboardAnalytics?.courses ?? [],
     instructors: isAdmin ? listCourseOwners() : [],
     inProgressCourses,
     completedCourses,
@@ -238,13 +230,6 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
     setSearchParams(next);
   }
 
-  function setRange(value: AnalyticsRange) {
-    const next = new URLSearchParams(searchParams);
-    if (value === "all") next.delete("range");
-    else next.set("range", value);
-    setSearchParams(next);
-  }
-
   const showAnalytics = isAnalyticsUser && view === "analytics";
   const analyticsParams = new URLSearchParams();
   if (instructorId) analyticsParams.set("instructor", String(instructorId));
@@ -288,7 +273,11 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
           <div className="flex flex-wrap gap-2">
             <Select
               value={range}
-              onValueChange={(value) => setRange(value as AnalyticsRange)}
+              onValueChange={(value) =>
+                setSearchParams(
+                  withAnalyticsRange(searchParams, value as AnalyticsRange)
+                )
+              }
             >
               <SelectTrigger aria-label="Time range" className="w-36">
                 <SelectValue />
@@ -325,7 +314,7 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
         </div>
 
         {summary && (
-          <div className="mb-8 grid gap-4 sm:grid-cols-2">
+          <div className="mb-8 max-w-sm">
             <Card>
               <CardContent className="p-6">
                 <div className="flex items-center justify-between gap-2">
@@ -346,26 +335,11 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
                     {summary.allTimeUniqueStudents} unique students all time
                   </p>
                 )}
-              </CardContent>
-            </Card>
-            <Card>
-              <CardContent className="p-6">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="text-sm text-muted-foreground">
-                    Course enrollments
-                  </p>
-                  <DeltaBadge
-                    range={range}
-                    value={summary.totalEnrollments}
-                    delta={summary.totalEnrollmentsDelta ?? null}
-                  />
-                </div>
-                <p className="mt-2 text-3xl font-bold">
-                  {summary.totalEnrollments}
-                </p>
-                {range !== "all" && (
+                {summary.totalEnrollments !== summary.uniqueStudents && (
                   <p className="mt-1 text-xs text-muted-foreground">
-                    {summary.allTimeTotalEnrollments} enrollments all time
+                    Across {summary.totalEnrollments} total course enrollments
+                    {range !== "all" &&
+                      ` · ${summary.allTimeTotalEnrollments} all time`}
                   </p>
                 )}
               </CardContent>
@@ -509,36 +483,6 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
                 </CardContent>
               </Card>
             </div>
-            <div className="overflow-x-auto rounded-lg border">
-              <table className="w-full text-sm">
-                <thead className="bg-muted/50 text-left">
-                  <tr>
-                    <th className="px-4 py-3 font-medium">Course</th>
-                    <th className="px-4 py-3 text-right font-medium">
-                      Average quiz score
-                    </th>
-                    <th className="px-4 py-3 text-right font-medium">
-                      Quiz pass rate
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y">
-                  {quizAnalytics.courses.map((course) => (
-                    <tr key={course.courseId}>
-                      <td className="px-4 py-3 font-medium">
-                        {course.courseTitle}
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        {formatMetric(course.averageScore)}
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        {formatMetric(course.passRate)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
           </section>
         )}
 
@@ -621,6 +565,12 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
                         Average progress
                       </th>
                       <th className="px-6 py-3 text-right font-medium">
+                        Average quiz score
+                      </th>
+                      <th className="px-6 py-3 text-right font-medium">
+                        Quiz pass rate
+                      </th>
+                      <th className="px-6 py-3 text-right font-medium">
                         Rating
                       </th>
                       <th className="px-6 py-3 text-right font-medium">
@@ -665,6 +615,12 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
                         </td>
                         <td className="px-6 py-4 text-right font-medium">
                           {formatPercent(course.averageProgress)}
+                        </td>
+                        <td className="px-6 py-4 text-right font-medium">
+                          {formatMetric(course.averageQuizScore)}
+                        </td>
+                        <td className="px-6 py-4 text-right font-medium">
+                          {formatMetric(course.quizPassRate)}
                         </td>
                         <td className="px-6 py-4">
                           <div className="flex justify-end">

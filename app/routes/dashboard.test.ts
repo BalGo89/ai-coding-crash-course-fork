@@ -127,6 +127,61 @@ describe("dashboard loader analytics filtering", () => {
     ]);
   });
 
+  it("adds per-course quiz performance to the course breakdown data", async () => {
+    const { instructor, user, course } = seedBaseData(testDb);
+    const module = testDb
+      .insert(schema.modules)
+      .values({ courseId: course.id, title: "Module", position: 1 })
+      .returning()
+      .get();
+    const lesson = testDb
+      .insert(schema.lessons)
+      .values({ moduleId: module.id, title: "Lesson", position: 1 })
+      .returning()
+      .get();
+    const quiz = testDb
+      .insert(schema.quizzes)
+      .values({ lessonId: lesson.id, title: "Quiz", passingScore: 0.7 })
+      .returning()
+      .get();
+    testDb
+      .insert(schema.quizAttempts)
+      .values([
+        {
+          userId: user.id,
+          quizId: quiz.id,
+          score: 0.4,
+          passed: false,
+        },
+        {
+          userId: user.id,
+          quizId: quiz.id,
+          score: 0.8,
+          passed: true,
+        },
+      ])
+      .run();
+    const cookie = await setCurrentUserId(
+      new Request("http://localhost/dashboard"),
+      instructor.id
+    );
+
+    const result = await loader({
+      request: new Request("http://localhost/dashboard", {
+        headers: { Cookie: cookie },
+      }),
+      url: new URL("http://localhost/dashboard"),
+    } as never);
+
+    expect(result.analytics?.courses).toContainEqual(
+      expect.objectContaining({
+        courseId: course.id,
+        averageQuizScore: 80,
+        quizPassRate: 100,
+      })
+    );
+  });
+
   it.each([
     ["", "all"],
     ["invalid", "all"],
