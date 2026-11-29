@@ -45,6 +45,8 @@ async function seed() {
 
   // Drop and recreate tables for a clean seed
   sqlite.exec(`
+    DROP TABLE IF EXISTS comments;
+    DROP TABLE IF EXISTS course_ratings;
     DROP TABLE IF EXISTS video_watch_events;
     DROP TABLE IF EXISTS quiz_answers;
     DROP TABLE IF EXISTS quiz_attempts;
@@ -1144,8 +1146,151 @@ You've completed the Building REST APIs course. You now have the skills to build
     `Created course "${course2.title}" with ${c2Modules.length} modules and ${course2LessonIds.length} lessons.`
   );
 
+  // ─── Course 3: Advanced React with TypeScript (Sarah Chen) ───
+
+  const [course3] = db
+    .insert(schema.courses)
+    .values({
+      title: "Advanced React with TypeScript",
+      slug: "advanced-react-with-typescript",
+      description:
+        "Build robust React applications with advanced TypeScript patterns, reusable components, and production-ready state management.",
+      salesCopy: `## Type-safe React at scale
+
+Move beyond basic props and build React applications whose state, data flow, and component APIs are clear to every developer on the team.
+
+## What You'll Learn
+
+- Model component contracts with generics and discriminated unions
+- Build compound components without losing type safety
+- Validate async and server data at runtime
+- Design predictable state machines for complex interfaces
+
+Each module combines a focused lesson with a practical refactor so these patterns are ready to use in production.`,
+      instructorId: instructor1.id,
+      categoryId: catBySlug["programming"].id,
+      status: CourseStatus.Published,
+      coverImageUrl: "/images/course-typescript.svg",
+      price: 6999,
+      createdAt: daysAgo(89),
+      updatedAt: daysAgo(3),
+    })
+    .returning()
+    .all();
+
+  const c3Modules = [
+    {
+      title: "Component Architecture",
+      lessons: [
+        {
+          title: "Typing Reusable Components",
+          duration: 14,
+          content:
+            "Design component props that stay expressive as APIs grow. Use generic props, `React.ComponentProps`, and useful constraints.",
+        },
+        {
+          title: "Polymorphic Components",
+          duration: 18,
+          content:
+            "Build one component that can render several semantic HTML elements without sacrificing props or ref support.",
+        },
+        {
+          title: "Compound Component APIs",
+          duration: 20,
+          content:
+            "Use context and narrowly exposed child components to create flexible APIs with meaningful autocomplete.",
+        },
+      ],
+    },
+    {
+      title: "Data and State",
+      lessons: [
+        {
+          title: "Modeling Async UI States",
+          duration: 16,
+          content:
+            "Represent idle, loading, success, and error states with discriminated unions that make impossible states unrepresentable.",
+        },
+        {
+          title: "Validating Server Data",
+          duration: 17,
+          content:
+            "Use runtime schemas at network boundaries so TypeScript types reflect data your application can actually receive.",
+        },
+        {
+          title: "Typed Reducers",
+          duration: 15,
+          content:
+            "Design reducer actions and state transitions that communicate product rules directly in code.",
+        },
+      ],
+    },
+    {
+      title: "Production Patterns",
+      lessons: [
+        {
+          title: "Accessible Form Contracts",
+          duration: 19,
+          content:
+            "Share field types, error structures, and accessibility attributes across a consistent form system.",
+        },
+        {
+          title: "Testing Type-level Behavior",
+          duration: 12,
+          content:
+            "Add compile-time assertions to public component APIs and use focused runtime tests for user behavior.",
+        },
+        {
+          title: "A Refactor Playbook",
+          duration: 13,
+          content:
+            "Apply the course patterns to a realistic application while keeping changes incremental and reviewable.",
+        },
+      ],
+    },
+  ];
+
+  const course3LessonIds: number[] = [];
+
+  for (let mi = 0; mi < c3Modules.length; mi++) {
+    const moduleData = c3Modules[mi];
+    const [module] = db
+      .insert(schema.modules)
+      .values({
+        courseId: course3.id,
+        title: moduleData.title,
+        position: mi + 1,
+        createdAt: daysAgo(89 - mi),
+      })
+      .returning()
+      .all();
+
+    for (let li = 0; li < moduleData.lessons.length; li++) {
+      const lessonData = moduleData.lessons[li];
+      const [lesson] = db
+        .insert(schema.lessons)
+        .values({
+          moduleId: module.id,
+          title: lessonData.title,
+          content: lessonData.content,
+          videoUrl: null,
+          githubRepoUrl: null,
+          position: li + 1,
+          durationMinutes: lessonData.duration,
+          createdAt: daysAgo(89 - mi),
+        })
+        .returning()
+        .all();
+      course3LessonIds.push(lesson.id);
+    }
+  }
+
+  console.log(
+    `Created course "${course3.title}" with ${c3Modules.length} modules and ${course3LessonIds.length} lessons.`
+  );
+
   // ─── Quizzes ───
-  // Add quizzes to some lessons in both courses
+  // Add quizzes to lessons across all three courses
 
   // Quiz 1: TypeScript Basics Quiz (attached to "Your First TypeScript Program", lesson 3 of course 1)
   const [quiz1] = db
@@ -1374,34 +1519,327 @@ You've completed the Building REST APIs course. You now have the skills to build
     }
   }
 
-  console.log("Created 3 quizzes with questions and options.");
+  // Quiz 4: advanced React typing (attached to course 3)
+  const [quiz4] = db
+    .insert(schema.quizzes)
+    .values({
+      lessonId: course3LessonIds[1],
+      title: "Reusable Component Types",
+      passingScore: 0.7,
+    })
+    .returning()
+    .all();
+
+  const quiz4Questions = [
+    {
+      text: "Which pattern lets a component change its rendered HTML element while preserving useful prop types?",
+      type: QuestionType.MultipleChoice,
+      options: [
+        { text: "A polymorphic component", correct: true },
+        { text: "A global stylesheet", correct: false },
+        { text: "A class component", correct: false },
+      ],
+    },
+    {
+      text: "A discriminated union can prevent a UI component from representing contradictory states.",
+      type: QuestionType.TrueFalse,
+      options: [
+        { text: "True", correct: true },
+        { text: "False", correct: false },
+      ],
+    },
+  ];
+
+  const quiz4OptionIds: {
+    questionId: number;
+    optionId: number;
+    correct: boolean;
+  }[] = [];
+
+  for (let qi = 0; qi < quiz4Questions.length; qi++) {
+    const questionData = quiz4Questions[qi];
+    const [question] = db
+      .insert(schema.quizQuestions)
+      .values({
+        quizId: quiz4.id,
+        questionText: questionData.text,
+        questionType: questionData.type,
+        position: qi + 1,
+      })
+      .returning()
+      .all();
+
+    for (const optionData of questionData.options) {
+      const [option] = db
+        .insert(schema.quizOptions)
+        .values({
+          questionId: question.id,
+          optionText: optionData.text,
+          isCorrect: optionData.correct,
+        })
+        .returning()
+        .all();
+      quiz4OptionIds.push({
+        questionId: question.id,
+        optionId: option.id,
+        correct: optionData.correct,
+      });
+    }
+  }
+
+  console.log("Created 4 quizzes with questions and options.");
 
   // ─── Enrollments ───
   // Varied enrollment patterns:
   // - Emma: enrolled in both courses (nearly complete in course 1, mid-way in course 2)
-  // - James: enrolled in course 1 only (completed)
+  // - James: completed course 1 and is part-way through course 3
   // - Olivia: enrolled in both courses (just started course 1, mid-way in course 2)
-  // - Liam: enrolled in course 2 only (just started, abandoned)
-  // - Sophia: enrolled in course 1 only (recently enrolled, barely started)
+  // - Liam: enrolled in courses 2 and 3 (just started, abandoned in course 2)
+  // - Sophia: enrolled in courses 1 and 3 (recently enrolled, barely started)
+  // - Course 3 adds an 88-day history with one fully completed learner and
+  //   several learners at different stages.
 
   db.insert(schema.enrollments)
     .values([
-      { userId: students[0].id, courseId: course1.id, enrolledAt: daysAgo(50) },
+      { userId: students[0].id, courseId: course1.id, enrolledAt: daysAgo(68) },
       { userId: students[0].id, courseId: course2.id, enrolledAt: daysAgo(40) },
+      {
+        userId: students[0].id,
+        courseId: course3.id,
+        enrolledAt: daysAgo(88),
+        completedAt: daysAgo(79),
+      },
       {
         userId: students[1].id,
         courseId: course1.id,
         enrolledAt: daysAgo(45),
         completedAt: daysAgo(10),
       },
+      { userId: students[1].id, courseId: course3.id, enrolledAt: daysAgo(82) },
       { userId: students[2].id, courseId: course1.id, enrolledAt: daysAgo(35) },
       { userId: students[2].id, courseId: course2.id, enrolledAt: daysAgo(30) },
+      { userId: students[2].id, courseId: course3.id, enrolledAt: daysAgo(54) },
       { userId: students[3].id, courseId: course2.id, enrolledAt: daysAgo(25) },
+      { userId: students[3].id, courseId: course3.id, enrolledAt: daysAgo(22) },
       { userId: students[4].id, courseId: course1.id, enrolledAt: daysAgo(15) },
+      { userId: students[4].id, courseId: course3.id, enrolledAt: daysAgo(6) },
     ])
     .run();
 
-  console.log("Created 7 enrollments.");
+  console.log("Created 12 enrollments.");
+
+  // ─── Course Ratings ───
+  // Star ratings from enrolled students only. Not everyone rates.
+  // Course 1 averages 4.3, course 2 averages 4.5, and course 3 has four
+  // ratings spread from shortly after launch through the current week.
+
+  db.insert(schema.courseRatings)
+    .values([
+      {
+        userId: students[0].id,
+        courseId: course1.id,
+        rating: 5,
+        createdAt: daysAgo(20),
+        updatedAt: daysAgo(20),
+      },
+      {
+        userId: students[1].id,
+        courseId: course1.id,
+        rating: 5,
+        createdAt: daysAgo(9),
+        updatedAt: daysAgo(9),
+      },
+      {
+        userId: students[2].id,
+        courseId: course1.id,
+        rating: 4,
+        createdAt: daysAgo(18),
+        updatedAt: daysAgo(18),
+      },
+      {
+        userId: students[4].id,
+        courseId: course1.id,
+        rating: 3,
+        createdAt: daysAgo(5),
+        updatedAt: daysAgo(5),
+      },
+      {
+        userId: students[0].id,
+        courseId: course2.id,
+        rating: 4,
+        createdAt: daysAgo(12),
+        updatedAt: daysAgo(12),
+      },
+      {
+        userId: students[3].id,
+        courseId: course2.id,
+        rating: 5,
+        createdAt: daysAgo(8),
+        updatedAt: daysAgo(8),
+      },
+      {
+        userId: students[0].id,
+        courseId: course3.id,
+        rating: 5,
+        createdAt: daysAgo(77),
+        updatedAt: daysAgo(77),
+      },
+      {
+        userId: students[1].id,
+        courseId: course3.id,
+        rating: 4,
+        createdAt: daysAgo(52),
+        updatedAt: daysAgo(52),
+      },
+      {
+        userId: students[2].id,
+        courseId: course3.id,
+        rating: 5,
+        createdAt: daysAgo(18),
+        updatedAt: daysAgo(18),
+      },
+      {
+        userId: students[4].id,
+        courseId: course3.id,
+        rating: 3,
+        createdAt: daysAgo(2),
+        updatedAt: daysAgo(2),
+      },
+    ])
+    .run();
+
+  console.log("Created 10 course ratings.");
+
+  // ─── Lesson Comments ───
+  // Covers every state the Q&A feature can be in, so the instructor queue and
+  // the lesson thread both have something real to render: answered threads,
+  // questions still waiting (two of them stale enough to flag), a question only
+  // another student replied to (still unanswered), an edited comment, and a
+  // deleted question kept as a tombstone because it has a reply.
+  // Only enrolled students comment.
+
+  function comment(values: typeof schema.comments.$inferInsert) {
+    const [row] = db.insert(schema.comments).values(values).returning().all();
+    return row;
+  }
+
+  // Answered: student asks, Sarah answers, student confirms.
+  const c1q1 = comment({
+    lessonId: course1LessonIds[2],
+    userId: students[0].id,
+    body: "I'm getting `tsc: command not found` when I run the compile step. Did I miss an install somewhere?",
+    createdAt: daysAgo(30),
+  });
+  comment({
+    lessonId: course1LessonIds[2],
+    userId: instructor1.id,
+    parentId: c1q1.id,
+    body: "That usually means TypeScript is installed locally but not on your PATH. Two options:\n\n```bash\nnpx tsc --version\n```\n\nor install it globally with `npm i -g typescript`. I'd stick with `npx` — it keeps the version pinned to the project.",
+    createdAt: daysAgo(29),
+  });
+  comment({
+    lessonId: course1LessonIds[2],
+    userId: students[0].id,
+    parentId: c1q1.id,
+    body: "`npx` did it. Thank you!",
+    createdAt: daysAgo(29),
+  });
+
+  // Waiting, and stale enough to flag amber in the queue.
+  comment({
+    lessonId: course1LessonIds[7],
+    userId: students[2].id,
+    body: "Why does this fail to infer? I expected `T` to come out as `string`.\n\n```typescript\nfunction first<T>(items: T[]): T {\n  return items[0];\n}\n\nconst x = first([]);\n```",
+    createdAt: daysAgo(6),
+  });
+
+  // Waiting, but posted today — should look calm in the queue.
+  comment({
+    lessonId: course1LessonIds[4],
+    userId: students[4].id,
+    body: "Is there a reason to prefer `interface` over `type` here, or is it purely style?",
+    createdAt: daysAgo(1),
+  });
+
+  // Another student replied, but no staff has — still counts as unanswered.
+  const c1q4 = comment({
+    lessonId: course1LessonIds[3],
+    userId: students[1].id,
+    body: "Does strict mode change anything about how this example behaves?",
+    createdAt: daysAgo(4),
+  });
+  comment({
+    lessonId: course1LessonIds[3],
+    userId: students[0].id,
+    parentId: c1q4.id,
+    body: "I think it only affects the null checks, but I'd like a second opinion too.",
+    createdAt: daysAgo(4),
+  });
+
+  // Edited by its author — renders an "(edited)" marker.
+  const c1q5 = comment({
+    lessonId: course1LessonIds[0],
+    userId: students[1].id,
+    body: "Coming from JavaScript, how much of this will feel familiar? (Edited to add: I've used JSDoc types before.)",
+    createdAt: daysAgo(40),
+    editedAt: daysAgo(39),
+  });
+  comment({
+    lessonId: course1LessonIds[0],
+    userId: instructor1.id,
+    parentId: c1q5.id,
+    body: "Most of it. If you've written JSDoc types you already understand the mental model — the syntax is just less noisy.",
+    createdAt: daysAgo(39),
+  });
+
+  // Deleted question that keeps its reply — renders as a tombstone.
+  const c1q6 = comment({
+    lessonId: course1LessonIds[1],
+    userId: students[4].id,
+    body: "Posted this on the wrong lesson, sorry!",
+    createdAt: daysAgo(12),
+    deletedAt: daysAgo(12),
+  });
+  comment({
+    lessonId: course1LessonIds[1],
+    userId: instructor1.id,
+    parentId: c1q6.id,
+    body: "No problem at all — asked and answered over on the generics lesson.",
+    createdAt: daysAgo(12),
+  });
+
+  // Course 2: waiting a long time.
+  comment({
+    lessonId: course2LessonIds[2],
+    userId: students[3].id,
+    body: "When would you return a 422 instead of a 400? The distinction still isn't clicking for me.",
+    createdAt: daysAgo(9),
+  });
+
+  // Course 2: answered by an admin rather than the owning instructor.
+  const c2q2 = comment({
+    lessonId: course2LessonIds[0],
+    userId: students[2].id,
+    body: "Are the example requests in this lesson hitting a real API, or is it all mocked?",
+    createdAt: daysAgo(14),
+  });
+  comment({
+    lessonId: course2LessonIds[0],
+    userId: admin.id,
+    parentId: c2q2.id,
+    body: "All mocked — nothing leaves your machine. The repo linked on the lesson has the fixtures.",
+    createdAt: daysAgo(13),
+  });
+
+  // An instructor's own top-level post never queues up as work for themselves.
+  comment({
+    lessonId: course2LessonIds[1],
+    userId: instructor2.id,
+    body: "Heads up: the status code table was updated this week to include 418. Refresh if you cached the old one.",
+    createdAt: daysAgo(7),
+  });
+
+  console.log("Created 15 lesson comments across 9 threads.");
 
   // ─── Lesson Progress ───
 
@@ -1467,6 +1905,21 @@ You've completed the Building REST APIs course. You now have the skills to build
   // Sophia (students[4]) — barely started course 1 (1 lesson done)
   markComplete(students[4].id, course1LessonIds[0], 12);
   markInProgress(students[4].id, course1LessonIds[1]);
+
+  // Advanced React: Emma completed every lesson, while the other learners
+  // stopped at distinct points in the curriculum.
+  for (let i = 0; i < course3LessonIds.length; i++) {
+    markComplete(students[0].id, course3LessonIds[i], 87 - i);
+  }
+  for (let i = 0; i < 5; i++) {
+    markComplete(students[1].id, course3LessonIds[i], 80 - i);
+  }
+  markInProgress(students[1].id, course3LessonIds[5]);
+  for (let i = 0; i < 3; i++) {
+    markComplete(students[2].id, course3LessonIds[i], 52 - i);
+  }
+  markComplete(students[3].id, course3LessonIds[0], 20);
+  markInProgress(students[4].id, course3LessonIds[0]);
 
   console.log("Created lesson progress records.");
 
@@ -1551,6 +2004,13 @@ You've completed the Building REST APIs course. You now have the skills to build
   // Sophia — failed quiz 1 (1/3 correct, hasn't retaken yet)
   recordQuizAttempt(students[4].id, quiz1.id, quiz1OptionIds, [1], 10);
 
+  // Advanced React — attempts span the full range, including a retake.
+  recordQuizAttempt(students[0].id, quiz4.id, quiz4OptionIds, [0, 1], 80);
+  recordQuizAttempt(students[1].id, quiz4.id, quiz4OptionIds, [0], 70);
+  recordQuizAttempt(students[1].id, quiz4.id, quiz4OptionIds, [0, 1], 69);
+  recordQuizAttempt(students[2].id, quiz4.id, quiz4OptionIds, [0], 42);
+  recordQuizAttempt(students[4].id, quiz4.id, quiz4OptionIds, [0, 1], 4);
+
   console.log("Created quiz attempts and answers.");
 
   // ─── Video Watch Events ───
@@ -1601,9 +2061,9 @@ You've completed the Building REST APIs course. You now have the skills to build
     .values({
       userId: students[0].id, // Emma — bought course 1 individually
       courseId: course1.id,
-      pricePaid: 4999,
+      amountPaid: 4999,
       country: "US",
-      createdAt: daysAgo(50),
+      createdAt: daysAgo(68),
     })
     .returning()
     .all();
@@ -1612,7 +2072,7 @@ You've completed the Building REST APIs course. You now have the skills to build
     .values({
       userId: students[0].id, // Emma — bought course 2 individually
       courseId: course2.id,
-      pricePaid: 5999,
+      amountPaid: 5999,
       country: "US",
       createdAt: daysAgo(40),
     })
@@ -1622,7 +2082,7 @@ You've completed the Building REST APIs course. You now have the skills to build
     .values({
       userId: students[1].id, // James — bought course 1 with PPP discount (India)
       courseId: course1.id,
-      pricePaid: 2500,
+      amountPaid: 2500,
       country: "IN",
       createdAt: daysAgo(45),
     })
@@ -1632,7 +2092,7 @@ You've completed the Building REST APIs course. You now have the skills to build
     .values({
       userId: students[2].id, // Olivia — bought course 1 individually
       courseId: course1.id,
-      pricePaid: 4999,
+      amountPaid: 4999,
       country: "US",
       createdAt: daysAgo(35),
     })
@@ -1642,20 +2102,47 @@ You've completed the Building REST APIs course. You now have the skills to build
     .values({
       userId: students[4].id, // Sophia — bought course 1 individually
       courseId: course1.id,
-      pricePaid: 4999,
+      amountPaid: 4999,
       country: "US",
       createdAt: daysAgo(15),
     })
     .run();
 
-  console.log("Created 5 individual purchases.");
+  db.insert(schema.purchases)
+    .values([
+      {
+        userId: students[0].id, // Emma — full-price launch purchase
+        courseId: course3.id,
+        amountPaid: 6999,
+        country: "US",
+        createdAt: daysAgo(88),
+      },
+      {
+        userId: students[1].id, // James — country-based PPP purchase
+        courseId: course3.id,
+        amountPaid: 3500,
+        country: "IN",
+        createdAt: daysAgo(82),
+      },
+      {
+        userId: students[4].id, // Sophia — recent full-price purchase
+        courseId: course3.id,
+        amountPaid: 6999,
+        country: "US",
+        createdAt: daysAgo(6),
+      },
+    ])
+    .run();
+
+  console.log("Created 8 individual purchases.");
 
   // ─── Teams, Team Members, and Coupons ───
-  // Bossy McBossface bought 5 team seats for course 2; Olivia and Liam redeemed coupons
+  // Bossy bought seats for both Marcus's course and Sarah's newer course.
+  // Olivia and Liam redeemed one coupon in each course.
 
   const [team1] = db
     .insert(schema.teams)
-    .values({ createdAt: daysAgo(30) })
+    .values({ createdAt: daysAgo(85) })
     .returning()
     .all();
 
@@ -1664,8 +2151,59 @@ You've completed the Building REST APIs course. You now have the skills to build
       teamId: team1.id,
       userId: bossy.id,
       role: TeamMemberRole.Admin,
-      createdAt: daysAgo(30),
+      createdAt: daysAgo(85),
     })
+    .run();
+
+  // An earlier four-seat purchase for Sarah's second course demonstrates
+  // multi-course team revenue and partially redeemed seat utilization.
+  const [teamCourse3Purchase] = db
+    .insert(schema.purchases)
+    .values({
+      userId: bossy.id,
+      courseId: course3.id,
+      amountPaid: 6999 * 4,
+      country: "GB",
+      createdAt: daysAgo(62),
+    })
+    .returning()
+    .all();
+
+  const course3CouponCodes = [
+    "TEAM-REACT-A1B2C3",
+    "TEAM-REACT-D4E5F6",
+    "TEAM-REACT-G7H8I9",
+    "TEAM-REACT-J0K1L2",
+  ];
+
+  const seededCourse3Coupons = db
+    .insert(schema.coupons)
+    .values(
+      course3CouponCodes.map((code) => ({
+        teamId: team1.id,
+        courseId: course3.id,
+        code,
+        purchaseId: teamCourse3Purchase.id,
+        createdAt: daysAgo(62),
+      }))
+    )
+    .returning()
+    .all();
+
+  db.update(schema.coupons)
+    .set({
+      redeemedByUserId: students[2].id,
+      redeemedAt: daysAgo(54),
+    })
+    .where(eq(schema.coupons.id, seededCourse3Coupons[0].id))
+    .run();
+
+  db.update(schema.coupons)
+    .set({
+      redeemedByUserId: students[3].id,
+      redeemedAt: daysAgo(22),
+    })
+    .where(eq(schema.coupons.id, seededCourse3Coupons[1].id))
     .run();
 
   // Team purchase by Bossy McBossface for course 2 (5 seats)
@@ -1674,7 +2212,7 @@ You've completed the Building REST APIs course. You now have the skills to build
     .values({
       userId: bossy.id,
       courseId: course2.id,
-      pricePaid: 5999 * 5,
+      amountPaid: 5999 * 5,
       country: "US",
       createdAt: daysAgo(30),
     })
@@ -1724,19 +2262,21 @@ You've completed the Building REST APIs course. You now have the skills to build
     .run();
 
   console.log(
-    `Created 1 team with Bossy McBossface as admin, 1 team purchase, and ${seededCoupons.length} coupons (2 redeemed, 3 available).`
+    `Created 1 team with Bossy McBossface as admin, 2 team purchases, and ${seededCourse3Coupons.length + seededCoupons.length} coupons (4 redeemed, 5 available).`
   );
 
   console.log("\n✓ Seed complete!");
   console.log("  Users: 9 (1 admin, 2 instructors, 6 students)");
   console.log("  Categories: 5");
   console.log(
-    `  Courses: 2 (${course1LessonIds.length} + ${course2LessonIds.length} lessons)`
+    `  Courses: 3 (${course1LessonIds.length} + ${course2LessonIds.length} + ${course3LessonIds.length} lessons)`
   );
-  console.log("  Quizzes: 3");
-  console.log("  Enrollments: 7");
-  console.log("  Purchases: 6 (5 individual + 1 team)");
-  console.log("  Teams: 1 (with 5 coupons)");
+  console.log("  Quizzes: 4");
+  console.log("  Enrollments: 12");
+  console.log("  Course ratings: 10");
+  console.log("  Lesson comments: 15 (4 questions awaiting an answer)");
+  console.log("  Purchases: 10 (8 individual + 2 team)");
+  console.log("  Teams: 1 (with 9 coupons)");
 }
 
 seed().catch(console.error);
