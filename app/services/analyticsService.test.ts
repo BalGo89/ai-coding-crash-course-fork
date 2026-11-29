@@ -10,7 +10,12 @@ vi.mock("~/db", () => ({
   },
 }));
 
-import { getCompletionAnalytics } from "./analyticsService";
+import {
+  getCompletionAnalytics,
+  getCourseRevenue,
+  getGrossRevenue,
+} from "./analyticsService";
+import { createPurchase } from "./purchaseService";
 
 function addCourse(
   title: string,
@@ -82,6 +87,84 @@ describe("getCompletionAnalytics", () => {
   beforeEach(() => {
     testDb = createTestDb();
     base = seedBaseData(testDb);
+  });
+
+  describe("earnings analytics", () => {
+    let base: ReturnType<typeof seedBaseData>;
+
+    beforeEach(() => {
+      testDb = createTestDb();
+      base = seedBaseData(testDb);
+    });
+
+    it("sums every amount paid for eligible courses as gross revenue", () => {
+      createPurchase(base.user.id, base.course.id, 4_999, "US");
+      createPurchase(base.instructor.id, base.course.id, 2_500, "IN");
+
+      expect(getGrossRevenue()).toBe(7_499);
+      expect(getCompletionAnalytics().grossRevenueCents).toBe(7_499);
+    });
+
+    it("groups gross revenue by course without changing recorded amounts", () => {
+      const secondCourse = addCourse(
+        "Archived Course",
+        base.instructor.id,
+        base.category.id,
+        schema.CourseStatus.Archived
+      );
+      createPurchase(base.user.id, base.course.id, 4_999, "US");
+      createPurchase(base.instructor.id, base.course.id, 2_500, "IN");
+      createPurchase(base.user.id, secondCourse.id, 1_001, "US");
+
+      expect(getCourseRevenue()).toEqual([
+        {
+          courseId: secondCourse.id,
+          title: "Archived Course",
+          slug: "archived-course",
+          status: schema.CourseStatus.Archived,
+          grossRevenueCents: 1_001,
+        },
+        {
+          courseId: base.course.id,
+          title: "Test Course",
+          slug: "test-course",
+          status: schema.CourseStatus.Published,
+          grossRevenueCents: 7_499,
+        },
+      ]);
+    });
+
+    it("scopes instructor totals and excludes draft courses", () => {
+      const otherInstructor = addStudent(
+        "Other Instructor",
+        "earnings-other@example.com"
+      );
+      const otherCourse = addCourse(
+        "Other Published Course",
+        otherInstructor.id,
+        base.category.id
+      );
+      const draftCourse = addCourse(
+        "Draft Course",
+        base.instructor.id,
+        base.category.id,
+        schema.CourseStatus.Draft
+      );
+      createPurchase(base.user.id, base.course.id, 4_999, "US");
+      createPurchase(base.user.id, otherCourse.id, 8_000, "US");
+      createPurchase(base.user.id, draftCourse.id, 3_000, "US");
+
+      expect(getGrossRevenue(base.instructor.id)).toBe(4_999);
+      expect(getCourseRevenue(base.instructor.id)).toEqual([
+        {
+          courseId: base.course.id,
+          title: "Test Course",
+          slug: "test-course",
+          status: schema.CourseStatus.Published,
+          grossRevenueCents: 4_999,
+        },
+      ]);
+    });
   });
 
   it("derives completion and average progress from lesson progress", () => {

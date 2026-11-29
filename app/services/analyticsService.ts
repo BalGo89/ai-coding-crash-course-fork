@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "~/db";
 import {
   CourseStatus,
@@ -8,6 +8,7 @@ import {
   LessonProgressStatus,
   lessons,
   modules,
+  purchases,
   users,
 } from "~/db/schema";
 
@@ -20,6 +21,8 @@ type StudentProgress = {
   userId: number;
   completedLessons: number;
 };
+
+const eligibleStatuses = [CourseStatus.Published, CourseStatus.Archived];
 
 function rate(value: number): number {
   return Math.round(value * 100);
@@ -124,6 +127,12 @@ export function getCompletionAnalytics(instructorId: number | null = null) {
     .orderBy(courses.createdAt)
     .all();
 
+  const revenueByCourse = new Map(
+    getCourseRevenue(instructorId ?? undefined).map((course) => [
+      course.courseId,
+      course.grossRevenueCents,
+    ])
+  );
   const studentCourseProgress: {
     lessonCount: number;
     students: StudentProgress[];
@@ -134,6 +143,7 @@ export function getCompletionAnalytics(instructorId: number | null = null) {
     return {
       ...course,
       enrollmentCount: progress.students.length,
+      grossRevenueCents: revenueByCourse.get(course.courseId) ?? 0,
       ...metrics(progress.lessonCount, progress.students),
     };
   });
@@ -148,6 +158,7 @@ export function getCompletionAnalytics(instructorId: number | null = null) {
     );
 
   return {
+    grossRevenueCents: getGrossRevenue(instructorId ?? undefined),
     ...metrics(
       1,
       aggregate.map((student) => ({
@@ -157,4 +168,48 @@ export function getCompletionAnalytics(instructorId: number | null = null) {
     ),
     courses: courseRows,
   };
+}
+
+export function getGrossRevenue(instructorId?: number): number {
+  const conditions = [inArray(courses.status, eligibleStatuses)];
+  if (instructorId !== undefined) {
+    conditions.push(eq(courses.instructorId, instructorId));
+  }
+
+  const result = db
+    .select({
+      amount: sql<number>`coalesce(sum(${purchases.amountPaid}), 0)`,
+    })
+    .from(purchases)
+    .innerJoin(courses, eq(purchases.courseId, courses.id))
+    .where(and(...conditions))
+    .get();
+
+  return Number(result?.amount ?? 0);
+}
+
+export function getCourseRevenue(instructorId?: number) {
+  const conditions = [inArray(courses.status, eligibleStatuses)];
+  if (instructorId !== undefined) {
+    conditions.push(eq(courses.instructorId, instructorId));
+  }
+
+  return db
+    .select({
+      courseId: courses.id,
+      title: courses.title,
+      slug: courses.slug,
+      status: courses.status,
+      grossRevenueCents: sql<number>`coalesce(sum(${purchases.amountPaid}), 0)`,
+    })
+    .from(courses)
+    .leftJoin(purchases, eq(purchases.courseId, courses.id))
+    .where(and(...conditions))
+    .groupBy(courses.id)
+    .orderBy(asc(courses.title))
+    .all()
+    .map((course) => ({
+      ...course,
+      grossRevenueCents: Number(course.grossRevenueCents),
+    }));
 }

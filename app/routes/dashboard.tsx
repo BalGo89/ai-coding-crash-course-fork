@@ -22,6 +22,7 @@ import {
   AlertTriangle,
   BookOpen,
   CheckCircle2,
+  DollarSign,
   GraduationCap,
   PlayCircle,
 } from "lucide-react";
@@ -150,6 +151,23 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
           </p>
         </div>
 
+        <Card className="mb-8 max-w-sm">
+          <CardContent className="p-6">
+            <div className="flex items-center justify-between">
+              <p className="text-sm font-medium text-muted-foreground">
+                Gross revenue
+              </p>
+              <DollarSign className="size-4 text-muted-foreground" />
+            </div>
+            <p className="mt-2 text-3xl font-bold">
+              {formatRevenue(analytics.grossRevenueCents)}
+            </p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Total paid · No platform fee
+            </p>
+          </CardContent>
+        </Card>
+
         {analytics.courses.length === 0 ? (
           <Card>
             <CardContent className="py-12 text-center">
@@ -228,6 +246,9 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
                       <th className="px-6 py-3 text-right font-medium">
                         Average progress
                       </th>
+                      <th className="px-6 py-3 text-right font-medium">
+                        Revenue
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
@@ -255,6 +276,9 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
                         </td>
                         <td className="px-6 py-4 text-right font-medium">
                           {formatPercent(course.averageProgress)}
+                        </td>
+                        <td className="px-6 py-4 text-right font-medium">
+                          {formatRevenue(course.grossRevenueCents)}
                         </td>
                       </tr>
                     ))}
@@ -436,6 +460,13 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
       )}
     </div>
   );
+}
+
+function formatRevenue(cents: number): string {
+  return new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: "USD",
+  }).format(cents / 100);
 }
 
 export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
