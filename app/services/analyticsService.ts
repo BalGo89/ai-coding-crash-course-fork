@@ -728,6 +728,8 @@ export type CourseDrilldownAnalytics = {
   curriculum: {
     moduleId: number;
     moduleTitle: string;
+    completedStudents: number;
+    completionPercent: number | null;
     lessons: {
       lessonId: number;
       lessonTitle: string;
@@ -901,6 +903,8 @@ export function getCourseDrilldownAnalytics(
       currentModule = {
         moduleId: row.moduleId,
         moduleTitle: row.moduleTitle,
+        completedStudents: 0,
+        completionPercent: null,
         lessons: [],
       };
       result.push(currentModule);
@@ -919,6 +923,20 @@ export function getCourseDrilldownAnalytics(
     }
     return result;
   }, []);
+  for (const module of curriculum) {
+    if (module.lessons.length === 0) continue;
+    module.completedStudents = progress.students.filter(({ userId }) =>
+      module.lessons.every(
+        ({ lessonId }) => completedByLesson.get(lessonId)?.has(userId) ?? false
+      )
+    ).length;
+    module.completionPercent =
+      progress.students.length === 0
+        ? null
+        : Math.round(
+            (module.completedStudents / progress.students.length) * 100
+          );
+  }
 
   const courseQuizzes = db
     .select({

@@ -235,6 +235,97 @@ describe("getCourseDrilldownAnalytics", () => {
     testDb = createTestDb();
   });
 
+  it("reports completion for modules and lessons across enrolled students", () => {
+    const { user, course } = seedBaseData(testDb);
+    const secondStudent = addStudent(
+      "Module Drilldown Student",
+      "module-drilldown@example.com"
+    );
+    const [firstLesson, secondLesson] = addLessons(course.id, 2);
+    enroll(user.id, course.id);
+    enroll(secondStudent.id, course.id);
+    complete(user.id, firstLesson.id);
+    complete(user.id, secondLesson.id);
+    complete(secondStudent.id, firstLesson.id);
+
+    expect(getCourseDrilldownAnalytics(course.id).curriculum).toEqual([
+      {
+        moduleId: expect.any(Number),
+        moduleTitle: "Module",
+        completedStudents: 1,
+        completionPercent: 50,
+        lessons: [
+          {
+            lessonId: firstLesson.id,
+            lessonTitle: "Lesson 1",
+            completedStudents: 2,
+            completionPercent: 100,
+          },
+          {
+            lessonId: secondLesson.id,
+            lessonTitle: "Lesson 2",
+            completedStudents: 1,
+            completionPercent: 50,
+          },
+        ],
+      },
+    ]);
+  });
+
+  it("returns empty-safe completion and quiz metrics", () => {
+    const { course } = seedBaseData(testDb);
+    const [lesson] = addLessons(course.id, 1);
+
+    const analytics = getCourseDrilldownAnalytics(course.id);
+
+    expect(analytics.curriculum).toEqual([
+      {
+        moduleId: expect.any(Number),
+        moduleTitle: "Module",
+        completedStudents: 0,
+        completionPercent: null,
+        lessons: [
+          {
+            lessonId: lesson.id,
+            lessonTitle: "Lesson 1",
+            completedStudents: 0,
+            completionPercent: null,
+          },
+        ],
+      },
+    ]);
+    expect(analytics.quizPerformance).toEqual([]);
+    expect(analytics.completionRate).toBeNull();
+    expect(analytics.averageProgress).toBeNull();
+  });
+
+  it("returns an unattempted quiz with empty performance metrics", () => {
+    const { course } = seedBaseData(testDb);
+    const [lesson] = addLessons(course.id, 1);
+    const quiz = testDb
+      .insert(schema.quizzes)
+      .values({
+        lessonId: lesson.id,
+        title: "Unattempted Quiz",
+        passingScore: 0.8,
+      })
+      .returning()
+      .get();
+
+    expect(getCourseDrilldownAnalytics(course.id).quizPerformance).toEqual([
+      {
+        quizId: quiz.id,
+        quizTitle: "Unattempted Quiz",
+        lessonTitle: "Lesson 1",
+        passingScorePercent: 80,
+        attemptedStudents: 0,
+        averageScorePercent: null,
+        passRatePercent: null,
+        attemptCount: 0,
+      },
+    ]);
+  });
+
   it("splits revenue, team seats, and countries within the selected range", () => {
     const { user, instructor, course } = seedBaseData(testDb);
     testDb
@@ -412,6 +503,7 @@ describe("getCourseDrilldownAnalytics", () => {
       quizPerformance: [
         {
           quizTitle: "Drilldown Quiz",
+          lessonTitle: "Lesson 1",
           passingScorePercent: 75,
           attemptedStudents: 1,
           averageScorePercent: 90,
