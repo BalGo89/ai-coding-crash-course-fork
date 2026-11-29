@@ -82,14 +82,15 @@ export async function loader({ request, url }: Route.LoaderArgs) {
     : isAnalyticsUser
       ? currentUserId
       : null;
-  const view = url.searchParams.get("view") === "learning" ? "learning" : "analytics";
+  const view =
+    url.searchParams.get("view") === "learning" ? "learning" : "analytics";
   const rangeParam = new URL(request.url).searchParams.get("range");
   const range: AnalyticsRange =
     rangeParam === "7d" || rangeParam === "30d" || rangeParam === "90d"
       ? rangeParam
       : "all";
   const completionAnalytics = isAnalyticsUser
-    ? getCompletionAnalytics(instructorId)
+    ? getCompletionAnalytics(instructorId, range)
     : null;
   const ratingSummaries = getCourseRatingSummaries(
     completionAnalytics?.courses.map((course) => course.courseId) ?? []
@@ -148,14 +149,15 @@ export async function loader({ request, url }: Route.LoaderArgs) {
   return {
     analytics,
     quizAnalytics,
+    range,
     ratingSummary,
     unansweredQuestions,
     isAnalyticsUser,
     isAdmin,
     instructorId,
     view,
-    summary: isAnalyticsUser ? getAnalyticsSummary(instructorId) : null,
-    courses: isAnalyticsUser ? getCourseAnalytics(instructorId) : [],
+    summary: isAnalyticsUser ? getAnalyticsSummary(instructorId, range) : null,
+    courses: isAnalyticsUser ? getCourseAnalytics(instructorId, range) : [],
     instructors: isAdmin ? listCourseOwners() : [],
     inProgressCourses,
     completedCourses,
@@ -205,6 +207,7 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
   const {
     analytics,
     quizAnalytics,
+    range,
     ratingSummary,
     unansweredQuestions,
     isAnalyticsUser,
@@ -226,7 +229,21 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
     setSearchParams(next);
   }
 
+  function setRange(value: AnalyticsRange) {
+    const next = new URLSearchParams(searchParams);
+    if (value === "all") next.delete("range");
+    else next.set("range", value);
+    setSearchParams(next);
+  }
+
   const showAnalytics = isAnalyticsUser && view === "analytics";
+  const analyticsParams = new URLSearchParams();
+  if (instructorId) analyticsParams.set("instructor", String(instructorId));
+  if (range !== "all") analyticsParams.set("range", range);
+  const learningParams = new URLSearchParams(analyticsParams);
+  learningParams.set("view", "learning");
+  const analyticsUrl = `/dashboard${analyticsParams.size ? `?${analyticsParams}` : ""}`;
+  const learningUrl = `/dashboard?${learningParams}`;
 
   if (analytics && showAnalytics) {
     const formatPercent = (value: number | null) =>
@@ -236,8 +253,18 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
       <div className="mx-auto max-w-7xl p-6 lg:p-8">
         {isAnalyticsUser && (
           <div className="mb-6 flex gap-2 border-b">
-            <Link to={`/dashboard${instructorId ? `?instructor=${instructorId}` : ""}`} className="border-b-2 border-primary px-3 py-2 text-sm font-medium">Analytics</Link>
-            <Link to={`/dashboard?view=learning${instructorId ? `&instructor=${instructorId}` : ""}`} className="border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground">My Learning</Link>
+            <Link
+              to={analyticsUrl}
+              className="border-b-2 border-primary px-3 py-2 text-sm font-medium"
+            >
+              Analytics
+            </Link>
+            <Link
+              to={learningUrl}
+              className="border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground"
+            >
+              My Learning
+            </Link>
           </div>
         )}
         <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
@@ -249,46 +276,135 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
               : "Track learner performance across your courses."}
           </p>
           </div>
+          <div className="flex flex-wrap gap-2">
+            <Select
+              value={range}
+              onValueChange={(value) => setRange(value as AnalyticsRange)}
+            >
+              <SelectTrigger aria-label="Time range" className="w-36">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="7d">Last 7 days</SelectItem>
+                <SelectItem value="30d">Last 30 days</SelectItem>
+                <SelectItem value="90d">Last 90 days</SelectItem>
+                <SelectItem value="all">All time</SelectItem>
+              </SelectContent>
+            </Select>
           {isAdmin && (
-            <Select value={instructorId === null ? "all" : String(instructorId)} onValueChange={setInstructor}>
+              <Select
+                value={instructorId === null ? "all" : String(instructorId)}
+                onValueChange={setInstructor}
+              >
               <SelectTrigger aria-label="Instructor" className="w-56">
-                <SelectValue>{instructors.find((one) => one.id === instructorId)?.name ?? "All instructors"}</SelectValue>
+                  <SelectValue>
+                    {instructors.find((one) => one.id === instructorId)?.name ??
+                      "All instructors"}
+                  </SelectValue>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All instructors</SelectItem>
-                {instructors.map((one) => <SelectItem key={one.id} value={String(one.id)}>{one.name}</SelectItem>)}
+                  {instructors.map((one) => (
+                    <SelectItem key={one.id} value={String(one.id)}>
+                      {one.name}
+                    </SelectItem>
+                  ))}
               </SelectContent>
             </Select>
           )}
         </div>
+        </div>
 
         {summary && (
           <div className="mb-8 grid gap-4 sm:grid-cols-2">
-            <Card><CardContent className="p-6"><p className="text-sm text-muted-foreground">Unique students</p><p className="mt-2 text-3xl font-bold">{summary.uniqueStudents}</p></CardContent></Card>
-            <Card><CardContent className="p-6"><p className="text-sm text-muted-foreground">Course enrollments</p><p className="mt-2 text-3xl font-bold">{summary.totalEnrollments}</p></CardContent></Card>
+            <Card>
+              <CardContent className="p-6">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-sm text-muted-foreground">
+                    {range === "all" ? "Unique students" : "New students"}
+                  </p>
+                  <DeltaBadge
+                    range={range}
+                    value={summary.uniqueStudents}
+                    delta={summary.uniqueStudentsDelta ?? null}
+                  />
+                </div>
+                <p className="mt-2 text-3xl font-bold">
+                  {summary.uniqueStudents}
+                </p>
+                {range !== "all" && (
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {summary.allTimeUniqueStudents} unique students all time
+                  </p>
+                )}
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="p-6">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-sm text-muted-foreground">
+                    Course enrollments
+                  </p>
+                  <DeltaBadge
+                    range={range}
+                    value={summary.totalEnrollments}
+                    delta={summary.totalEnrollmentsDelta ?? null}
+                  />
+                </div>
+                <p className="mt-2 text-3xl font-bold">
+                  {summary.totalEnrollments}
+                </p>
+                {range !== "all" && (
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {summary.allTimeTotalEnrollments} enrollments all time
+                  </p>
+                )}
+              </CardContent>
+            </Card>
           </div>
         )}
 
         <div className="mb-8 grid gap-4 sm:grid-cols-2">
           <Card>
             <CardContent className="p-6">
-              <p className="text-sm text-muted-foreground">Average star rating</p>
+              <p className="text-sm text-muted-foreground">
+                Average star rating
+              </p>
               {ratingSummary?.average == null ? (
                 <p className="mt-2 text-3xl font-semibold">—</p>
               ) : (
-                <div className="mt-2"><StarRating average={ratingSummary.average} count={ratingSummary.count} size="md" /></div>
+                <div className="mt-2">
+                  <StarRating
+                    average={ratingSummary.average}
+                    count={ratingSummary.count}
+                    size="md"
+                  />
+                </div>
               )}
-              <p className="mt-2 text-xs text-muted-foreground">Across {ratingSummary?.count ?? 0} ratings</p>
+              <p className="mt-2 text-xs text-muted-foreground">
+                Across {ratingSummary?.count ?? 0} ratings
+              </p>
             </CardContent>
           </Card>
           <Card>
             <CardContent className="flex h-full items-center justify-between gap-4 p-6">
               <div>
-                <p className="text-sm text-muted-foreground">Unanswered questions</p>
-                <p className="mt-2 text-3xl font-semibold">{unansweredQuestions}</p>
-                <p className="mt-2 text-xs text-muted-foreground">{unansweredQuestions === 0 ? "Nothing is waiting on you." : "Students are waiting on a reply."}</p>
+                <p className="text-sm text-muted-foreground">
+                  Unanswered questions
+                </p>
+                <p className="mt-2 text-3xl font-semibold">
+                  {unansweredQuestions}
+                </p>
+                <p className="mt-2 text-xs text-muted-foreground">
+                  {unansweredQuestions === 0
+                    ? "Nothing is waiting on you."
+                    : "Students are waiting on a reply."}
+                </p>
               </div>
-              <Link to="/instructor/questions" className="inline-flex shrink-0 items-center gap-2 text-sm font-medium text-primary hover:underline">
+              <Link
+                to="/instructor/questions"
+                className="inline-flex shrink-0 items-center gap-2 text-sm font-medium text-primary hover:underline"
+              >
                 <MessageCircle className="size-4" /> View questions
               </Link>
             </CardContent>
@@ -303,9 +419,16 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
               </p>
               <DollarSign className="size-4 text-muted-foreground" />
             </div>
-            <p className="mt-2 text-3xl font-bold">
+            <div className="mt-2 flex items-center gap-3">
+              <p className="text-3xl font-bold">
               {formatRevenue(analytics.grossRevenueCents)}
             </p>
+              <DeltaBadge
+                range={range}
+                value={analytics.grossRevenueCents}
+                delta={analytics.grossRevenueDelta}
+              />
+            </div>
             <p className="mt-1 text-xs text-muted-foreground">
               Total paid · No platform fee
             </p>
@@ -330,6 +453,12 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
                   <p className="text-3xl font-bold">
                     {formatMetric(quizAnalytics.averageScore)}
                   </p>
+                  <DeltaBadge
+                    className="mt-2"
+                    range={range}
+                    value={quizAnalytics.averageScore}
+                    delta={quizAnalytics.averageScoreDelta ?? null}
+                  />
                 </CardContent>
               </Card>
               <Card>
@@ -341,6 +470,12 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
                   <p className="text-3xl font-bold">
                     {formatMetric(quizAnalytics.passRate)}
                   </p>
+                  <DeltaBadge
+                    className="mt-2"
+                    range={range}
+                    value={quizAnalytics.passRate}
+                    delta={quizAnalytics.passRateDelta ?? null}
+                  />
                 </CardContent>
               </Card>
             </div>
@@ -349,16 +484,26 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
                 <thead className="bg-muted/50 text-left">
                   <tr>
                     <th className="px-4 py-3 font-medium">Course</th>
-                    <th className="px-4 py-3 text-right font-medium">Average quiz score</th>
-                    <th className="px-4 py-3 text-right font-medium">Quiz pass rate</th>
+                    <th className="px-4 py-3 text-right font-medium">
+                      Average quiz score
+                    </th>
+                    <th className="px-4 py-3 text-right font-medium">
+                      Quiz pass rate
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y">
                   {quizAnalytics.courses.map((course) => (
                     <tr key={course.courseId}>
-                      <td className="px-4 py-3 font-medium">{course.courseTitle}</td>
-                      <td className="px-4 py-3 text-right">{formatMetric(course.averageScore)}</td>
-                      <td className="px-4 py-3 text-right">{formatMetric(course.passRate)}</td>
+                      <td className="px-4 py-3 font-medium">
+                        {course.courseTitle}
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        {formatMetric(course.averageScore)}
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        {formatMetric(course.passRate)}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -472,6 +617,11 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
                         </td>
                         <td className="px-6 py-4 text-right">
                           {course.enrollmentCount || "—"}
+                          {range !== "all" && (
+                            <span className="ml-1 text-xs text-muted-foreground">
+                              / {course.totalEnrollmentCount} all time
+                            </span>
+                          )}
                         </td>
                         <td className="px-6 py-4 text-right font-medium">
                           {formatPercent(course.completionRate)}
@@ -481,7 +631,14 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
                         </td>
                         <td className="px-6 py-4">
                           <div className="flex justify-end">
-                            {course.ratingAverage === null ? <span className="text-muted-foreground">—</span> : <StarRating average={course.ratingAverage} count={course.ratingCount} />}
+                            {course.ratingAverage === null ? (
+                              <span className="text-muted-foreground">—</span>
+                            ) : (
+                              <StarRating
+                                average={course.ratingAverage}
+                                count={course.ratingCount}
+                              />
+                            )}
                           </div>
                         </td>
                         <td className="px-6 py-4 text-right font-medium">
@@ -505,8 +662,18 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
     <div className="mx-auto max-w-7xl p-6 lg:p-8">
       {isAnalyticsUser && (
         <div className="mb-6 flex gap-2 border-b">
-          <Link to={`/dashboard${instructorId ? `?instructor=${instructorId}` : ""}`} className="border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground">Analytics</Link>
-          <Link to={`/dashboard?view=learning${instructorId ? `&instructor=${instructorId}` : ""}`} className="border-b-2 border-primary px-3 py-2 text-sm font-medium">My Learning</Link>
+          <Link
+            to={analyticsUrl}
+            className="border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground"
+          >
+            Analytics
+          </Link>
+          <Link
+            to={learningUrl}
+            className="border-b-2 border-primary px-3 py-2 text-sm font-medium"
+          >
+            My Learning
+          </Link>
         </div>
       )}
 
@@ -678,6 +845,42 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
 
 function formatMetric(value: number | null) {
   return value === null ? "—" : `${Math.round(value)}%`;
+}
+
+function DeltaBadge({
+  range,
+  value,
+  delta,
+  className = "",
+}: {
+  range: AnalyticsRange;
+  value: number | null;
+  delta: number | null;
+  className?: string;
+}) {
+  if (range === "all") return null;
+
+  const label =
+    delta === null
+      ? value !== null && value > 0
+        ? "New"
+        : "No change"
+      : `${delta > 0 ? "+" : ""}${delta}%`;
+  const color =
+    delta === null || delta === 0
+      ? "bg-muted text-muted-foreground"
+      : delta > 0
+        ? "bg-green-100 text-green-700 dark:bg-green-950 dark:text-green-300"
+        : "bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300";
+
+  return (
+    <span
+      className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${color} ${className}`}
+      title="Compared with the previous period"
+    >
+      {label}
+    </span>
+  );
 }
 
 function formatRevenue(cents: number): string {

@@ -171,6 +171,70 @@ describe("getCompletionAnalytics", () => {
         },
       ]);
     });
+
+    it("filters revenue and new enrollments while keeping completion cumulative", () => {
+      const now = new Date("2026-02-15T12:00:00.000Z");
+      const oldStudent = addStudent("Old Student", "old-range@example.com");
+      const newStudent = addStudent("New Student", "new-range@example.com");
+      const [lesson] = addLessons(base.course.id, 1);
+      testDb
+        .insert(schema.enrollments)
+        .values([
+          {
+            userId: oldStudent.id,
+            courseId: base.course.id,
+            enrolledAt: "2026-02-01T12:00:00.000Z",
+          },
+          {
+            userId: newStudent.id,
+            courseId: base.course.id,
+            enrolledAt: "2026-02-10T12:00:00.000Z",
+          },
+        ])
+        .run();
+      complete(oldStudent.id, lesson.id);
+      testDb
+        .insert(schema.purchases)
+        .values([
+          {
+            userId: oldStudent.id,
+            courseId: base.course.id,
+            amountPaid: 100,
+            createdAt: "2026-02-01T12:00:00.000Z",
+          },
+          {
+            userId: newStudent.id,
+            courseId: base.course.id,
+            amountPaid: 300,
+            createdAt: "2026-02-10T12:00:00.000Z",
+          },
+        ])
+        .run();
+
+      expect(
+        getCompletionAnalytics(base.instructor.id, "7d", now)
+      ).toMatchObject({
+        grossRevenueCents: 300,
+        grossRevenueDelta: 200,
+        completionRate: 50,
+        averageProgress: 50,
+        courses: [
+          expect.objectContaining({
+            enrollmentCount: 1,
+            totalEnrollmentCount: 2,
+            grossRevenueCents: 300,
+          }),
+        ],
+      });
+      expect(getAnalyticsSummary(base.instructor.id, "7d", now)).toEqual({
+        uniqueStudents: 1,
+        totalEnrollments: 1,
+        allTimeUniqueStudents: 2,
+        allTimeTotalEnrollments: 2,
+        uniqueStudentsDelta: 0,
+        totalEnrollmentsDelta: 0,
+      });
+    });
   });
 
   it("derives completion and average progress from lesson progress", () => {
@@ -299,7 +363,11 @@ describe("getCompletionAnalytics", () => {
 
 let quizBase: ReturnType<typeof seedBaseData>;
 
-function createCourse(title: string, slug: string, status = schema.CourseStatus.Published) {
+function createCourse(
+  title: string,
+  slug: string,
+  status = schema.CourseStatus.Published
+) {
   return testDb
     .insert(schema.courses)
     .values({
@@ -355,7 +423,12 @@ describe("analyticsService quiz performance", () => {
     testDb
       .insert(schema.quizAttempts)
       .values([
-        { userId: quizBase.user.id, quizId: quiz.id, score: 0.4, passed: false },
+        {
+          userId: quizBase.user.id,
+          quizId: quiz.id,
+          score: 0.4,
+          passed: false,
+        },
         { userId: quizBase.user.id, quizId: quiz.id, score: 0.8, passed: true },
         {
           userId: secondStudent.id,
@@ -460,12 +533,53 @@ describe("analyticsService quiz performance", () => {
     expect(metrics.passRate).toBe(0);
   });
 
+  it("compares bounded quiz performance with the preceding equal window", () => {
+    const quiz = createQuiz(quizBase.course.id, "Quiz trends");
+    testDb
+      .insert(schema.quizAttempts)
+      .values([
+        {
+          userId: quizBase.user.id,
+          quizId: quiz.id,
+          score: 0.5,
+          passed: false,
+          attemptedAt: "2026-02-01T12:00:00.000Z",
+        },
+        {
+          userId: quizBase.user.id,
+          quizId: quiz.id,
+          score: 0.75,
+          passed: true,
+          attemptedAt: "2026-02-10T12:00:00.000Z",
+        },
+      ])
+      .run();
+
+    expect(
+      getQuizPerformanceMetrics(
+        quizBase.instructor.id,
+        "7d",
+        new Date("2026-02-15T12:00:00.000Z")
+      )
+    ).toMatchObject({
+      averageScore: 75,
+      passRate: 100,
+      averageScoreDelta: 50,
+      passRateDelta: null,
+    });
+  });
+
   it("prefers a passed result when the best score is tied", () => {
     const quiz = createQuiz(quizBase.course.id, "Tie breaker quiz");
     testDb
       .insert(schema.quizAttempts)
       .values([
-        { userId: quizBase.user.id, quizId: quiz.id, score: 0.7, passed: false },
+        {
+          userId: quizBase.user.id,
+          quizId: quiz.id,
+          score: 0.7,
+          passed: false,
+        },
         { userId: quizBase.user.id, quizId: quiz.id, score: 0.7, passed: true },
       ])
       .run();
@@ -679,7 +793,11 @@ describe("analyticsService adjacent signals", () => {
     testDb
       .insert(schema.courseRatings)
       .values([
-        { userId: adjacentBase.user.id, courseId: adjacentBase.course.id, rating: 5 },
+        {
+          userId: adjacentBase.user.id,
+          courseId: adjacentBase.course.id,
+          rating: 5,
+        },
         { userId: second.id, courseId: adjacentBase.course.id, rating: 4 },
         { userId: adjacentBase.user.id, courseId: archived.id, rating: 3 },
         { userId: second.id, courseId: draft.id, rating: 1 },
@@ -702,13 +820,22 @@ describe("analyticsService adjacent signals", () => {
       })
       .returning()
       .get();
-    const otherCourse = createAdjacentCourse(otherInstructor.id, "Other Course");
-    const students = ["Student Two", "Student Three"].map(createAdjacentStudent);
+    const otherCourse = createAdjacentCourse(
+      otherInstructor.id,
+      "Other Course"
+    );
+    const students = ["Student Two", "Student Three"].map(
+      createAdjacentStudent
+    );
 
     testDb
       .insert(schema.courseRatings)
       .values([
-        { userId: adjacentBase.user.id, courseId: adjacentBase.course.id, rating: 1 },
+        {
+          userId: adjacentBase.user.id,
+          courseId: adjacentBase.course.id,
+          rating: 1,
+        },
         { userId: students[0].id, courseId: otherCourse.id, rating: 5 },
         { userId: students[1].id, courseId: otherCourse.id, rating: 5 },
       ])

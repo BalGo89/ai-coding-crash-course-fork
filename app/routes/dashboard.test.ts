@@ -84,4 +84,30 @@ describe("dashboard loader analytics filtering", () => {
       }),
     ]);
   });
+
+  it.each([
+    ["", "all"],
+    ["invalid", "all"],
+    ["7d", "7d"],
+    ["30d", "30d"],
+    ["90d", "90d"],
+    ["all", "all"],
+  ])("normalizes range=%s to %s", async (value, expected) => {
+    const { instructor } = seedBaseData(testDb);
+    const cookie = await setCurrentUserId(
+      new Request("http://localhost/dashboard"),
+      instructor.id
+    );
+    const request = new Request(
+      `http://localhost/dashboard${value ? `?range=${value}` : ""}`,
+      { headers: { Cookie: cookie } }
+    );
+
+    const result = await loader({
+      request,
+      url: new URL(request.url),
+    } as never);
+
+    expect(result.range).toBe(expected);
+  });
 });
