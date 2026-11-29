@@ -9,12 +9,15 @@ import {
 } from "~/services/progressService";
 import { getCurrentUserId } from "~/lib/session";
 import { getUserById } from "~/services/userService";
+import { getCourseRatingSummaries } from "~/services/courseRatingService";
 import {
   getAnalyticsSummary,
   getCompletionAnalytics,
   getCourseAnalytics,
   listCourseOwners,
   getQuizPerformanceMetrics,
+  getRatingSummary,
+  getUnansweredQuestionCount,
   type AnalyticsRange,
 } from "~/services/analyticsService";
 import {
@@ -32,6 +35,7 @@ import {
   SelectValue,
 } from "~/components/ui/select";
 import { Skeleton } from "~/components/ui/skeleton";
+import { StarRating } from "~/components/star-rating";
 import {
   AlertTriangle,
   BookOpen,
@@ -39,6 +43,7 @@ import {
   DollarSign,
   GraduationCap,
   PlayCircle,
+  MessageCircle,
   Trophy,
 } from "lucide-react";
 import { CourseImage } from "~/components/course-image";
@@ -83,12 +88,29 @@ export async function loader({ request, url }: Route.LoaderArgs) {
     rangeParam === "7d" || rangeParam === "30d" || rangeParam === "90d"
       ? rangeParam
       : "all";
-  const analytics = isAnalyticsUser
+  const completionAnalytics = isAnalyticsUser
     ? getCompletionAnalytics(instructorId)
+    : null;
+  const ratingSummaries = getCourseRatingSummaries(
+    completionAnalytics?.courses.map((course) => course.courseId) ?? []
+  );
+  const analytics = completionAnalytics
+    ? {
+        ...completionAnalytics,
+        courses: completionAnalytics.courses.map((course) => ({
+          ...course,
+          ratingAverage: ratingSummaries.get(course.courseId)?.average ?? null,
+          ratingCount: ratingSummaries.get(course.courseId)?.count ?? 0,
+        })),
+      }
     : null;
   const quizAnalytics = analytics
     ? getQuizPerformanceMetrics(instructorId, range)
     : null;
+  const ratingSummary = isAnalyticsUser ? getRatingSummary(instructorId) : null;
+  const unansweredQuestions = isAnalyticsUser
+    ? getUnansweredQuestionCount(instructorId)
+    : 0;
 
   const enrolledCourses = getUserEnrolledCourses(currentUserId);
 
@@ -126,6 +148,8 @@ export async function loader({ request, url }: Route.LoaderArgs) {
   return {
     analytics,
     quizAnalytics,
+    ratingSummary,
+    unansweredQuestions,
     isAnalyticsUser,
     isAdmin,
     instructorId,
@@ -181,6 +205,8 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
   const {
     analytics,
     quizAnalytics,
+    ratingSummary,
+    unansweredQuestions,
     isAnalyticsUser,
     isAdmin,
     instructorId,
@@ -242,6 +268,32 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
             <Card><CardContent className="p-6"><p className="text-sm text-muted-foreground">Course enrollments</p><p className="mt-2 text-3xl font-bold">{summary.totalEnrollments}</p></CardContent></Card>
           </div>
         )}
+
+        <div className="mb-8 grid gap-4 sm:grid-cols-2">
+          <Card>
+            <CardContent className="p-6">
+              <p className="text-sm text-muted-foreground">Average star rating</p>
+              {ratingSummary?.average == null ? (
+                <p className="mt-2 text-3xl font-semibold">—</p>
+              ) : (
+                <div className="mt-2"><StarRating average={ratingSummary.average} count={ratingSummary.count} size="md" /></div>
+              )}
+              <p className="mt-2 text-xs text-muted-foreground">Across {ratingSummary?.count ?? 0} ratings</p>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardContent className="flex h-full items-center justify-between gap-4 p-6">
+              <div>
+                <p className="text-sm text-muted-foreground">Unanswered questions</p>
+                <p className="mt-2 text-3xl font-semibold">{unansweredQuestions}</p>
+                <p className="mt-2 text-xs text-muted-foreground">{unansweredQuestions === 0 ? "Nothing is waiting on you." : "Students are waiting on a reply."}</p>
+              </div>
+              <Link to="/instructor/questions" className="inline-flex shrink-0 items-center gap-2 text-sm font-medium text-primary hover:underline">
+                <MessageCircle className="size-4" /> View questions
+              </Link>
+            </CardContent>
+          </Card>
+        </div>
 
         <Card className="mb-8 max-w-sm">
           <CardContent className="p-6">
@@ -394,6 +446,9 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
                         Average progress
                       </th>
                       <th className="px-6 py-3 text-right font-medium">
+                        Rating
+                      </th>
+                      <th className="px-6 py-3 text-right font-medium">
                         Revenue
                       </th>
                     </tr>
@@ -423,6 +478,11 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
                         </td>
                         <td className="px-6 py-4 text-right font-medium">
                           {formatPercent(course.averageProgress)}
+                        </td>
+                        <td className="px-6 py-4">
+                          <div className="flex justify-end">
+                            {course.ratingAverage === null ? <span className="text-muted-foreground">—</span> : <StarRating average={course.ratingAverage} count={course.ratingCount} />}
+                          </div>
                         </td>
                         <td className="px-6 py-4 text-right font-medium">
                           {formatRevenue(course.grossRevenueCents)}

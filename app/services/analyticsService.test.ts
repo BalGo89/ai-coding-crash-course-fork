@@ -17,6 +17,8 @@ import {
   getAnalyticsSummary,
   getCourseAnalytics,
   listCourseOwners,
+  getRatingSummary,
+  getUnansweredQuestionCount,
   getQuizPerformanceMetrics,
 } from "./analyticsService";
 import { createPurchase } from "./purchaseService";
@@ -604,5 +606,145 @@ describe("analyticsService admin filtering", () => {
         { id: otherInstructor.id, name: "Other Instructor" },
       ])
     );
+  });
+});
+
+let adjacentBase: ReturnType<typeof seedBaseData>;
+
+function createAdjacentCourse(
+  instructorId: number,
+  title: string,
+  status = schema.CourseStatus.Published
+) {
+  return testDb
+    .insert(schema.courses)
+    .values({
+      title,
+      slug: title.toLowerCase().replaceAll(" ", "-"),
+      description: title,
+      salesCopy: title,
+      instructorId,
+      categoryId: adjacentBase.category.id,
+      status,
+    })
+    .returning()
+    .get();
+}
+
+function createAdjacentStudent(name: string) {
+  return testDb
+    .insert(schema.users)
+    .values({
+      name,
+      email: `${name.toLowerCase().replaceAll(" ", "-")}@example.com`,
+      role: schema.UserRole.Student,
+    })
+    .returning()
+    .get();
+}
+
+function createAdjacentLesson(courseId: number) {
+  const module = testDb
+    .insert(schema.modules)
+    .values({ courseId, title: "Module", position: 1 })
+    .returning()
+    .get();
+
+  return testDb
+    .insert(schema.lessons)
+    .values({ moduleId: module.id, title: "Lesson", position: 1 })
+    .returning()
+    .get();
+}
+
+describe("analyticsService adjacent signals", () => {
+  beforeEach(() => {
+    testDb = createTestDb();
+    adjacentBase = seedBaseData(testDb);
+  });
+
+  it("averages all ratings in the instructor's published and archived courses", () => {
+    const second = createAdjacentStudent("Second Student");
+    const archived = createAdjacentCourse(
+      adjacentBase.instructor.id,
+      "Archived Course",
+      schema.CourseStatus.Archived
+    );
+    const draft = createAdjacentCourse(
+      adjacentBase.instructor.id,
+      "Draft Course",
+      schema.CourseStatus.Draft
+    );
+
+    testDb
+      .insert(schema.courseRatings)
+      .values([
+        { userId: adjacentBase.user.id, courseId: adjacentBase.course.id, rating: 5 },
+        { userId: second.id, courseId: adjacentBase.course.id, rating: 4 },
+        { userId: adjacentBase.user.id, courseId: archived.id, rating: 3 },
+        { userId: second.id, courseId: draft.id, rating: 1 },
+      ])
+      .run();
+
+    expect(getRatingSummary(adjacentBase.instructor.id)).toEqual({
+      average: 4,
+      count: 3,
+    });
+  });
+
+  it("weights the platform average by ratings rather than course averages", () => {
+    const otherInstructor = testDb
+      .insert(schema.users)
+      .values({
+        name: "Other Instructor",
+        email: "other-instructor@example.com",
+        role: schema.UserRole.Instructor,
+      })
+      .returning()
+      .get();
+    const otherCourse = createAdjacentCourse(otherInstructor.id, "Other Course");
+    const students = ["Student Two", "Student Three"].map(createAdjacentStudent);
+
+    testDb
+      .insert(schema.courseRatings)
+      .values([
+        { userId: adjacentBase.user.id, courseId: adjacentBase.course.id, rating: 1 },
+        { userId: students[0].id, courseId: otherCourse.id, rating: 5 },
+        { userId: students[1].id, courseId: otherCourse.id, rating: 5 },
+      ])
+      .run();
+
+    expect(getRatingSummary(null)).toEqual({ average: 3.7, count: 3 });
+  });
+
+  it("returns an empty rating summary when the scope has no ratings", () => {
+    expect(getRatingSummary(adjacentBase.instructor.id)).toEqual({
+      average: null,
+      count: 0,
+    });
+  });
+
+  it("counts the unanswered questions in the requested instructor scope", () => {
+    const lesson = createAdjacentLesson(adjacentBase.course.id);
+
+    testDb
+      .insert(schema.comments)
+      .values([
+        {
+          userId: adjacentBase.user.id,
+          lessonId: lesson.id,
+          parentId: null,
+          body: "Question one",
+        },
+        {
+          userId: adjacentBase.user.id,
+          lessonId: lesson.id,
+          parentId: null,
+          body: "Question two",
+        },
+      ])
+      .run();
+
+    expect(getUnansweredQuestionCount(adjacentBase.instructor.id)).toBe(2);
   });
 });
