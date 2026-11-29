@@ -109,7 +109,11 @@ function metrics(
   };
 }
 
-export function getCompletionAnalytics(instructorId: number | null = null) {
+export function getCompletionAnalytics(
+  instructorId: number | null = null,
+  range: AnalyticsRange = "all",
+  now = new Date()
+) {
   const conditions = [
     inArray(courses.status, [CourseStatus.Published, CourseStatus.Archived]),
   ];
@@ -132,9 +136,15 @@ export function getCompletionAnalytics(instructorId: number | null = null) {
     .all();
 
   const revenueByCourse = new Map(
-    getCourseRevenue(instructorId ?? undefined).map((course) => [
+    getCourseRevenue(instructorId ?? undefined, range, now).map((course) => [
       course.courseId,
       course.grossRevenueCents,
+    ])
+  );
+  const enrollmentsByCourse = new Map(
+    getCourseAnalytics(instructorId, range, now).map((course) => [
+      course.courseId,
+      course.enrollments,
     ])
   );
   const studentCourseProgress: {
@@ -146,7 +156,8 @@ export function getCompletionAnalytics(instructorId: number | null = null) {
     studentCourseProgress.push(progress);
     return {
       ...course,
-      enrollmentCount: progress.students.length,
+      enrollmentCount: enrollmentsByCourse.get(course.courseId) ?? 0,
+      totalEnrollmentCount: progress.students.length,
       grossRevenueCents: revenueByCourse.get(course.courseId) ?? 0,
       ...metrics(progress.lessonCount, progress.students),
     };
@@ -160,9 +171,19 @@ export function getCompletionAnalytics(instructorId: number | null = null) {
         progress: Math.min(student.completedLessons / lessonCount, 1),
       }))
     );
+  const grossRevenueCents = getGrossRevenue(
+    instructorId ?? undefined,
+    range,
+    now
+  );
 
   return {
-    grossRevenueCents: getGrossRevenue(instructorId ?? undefined),
+    grossRevenueCents,
+    grossRevenueDelta: periodDelta(
+      grossRevenueCents,
+      getGrossRevenue(instructorId ?? undefined, range, now, true),
+      range
+    ),
     ...metrics(
       1,
       aggregate.map((student) => ({
@@ -174,10 +195,31 @@ export function getCompletionAnalytics(instructorId: number | null = null) {
   };
 }
 
-export function getGrossRevenue(instructorId?: number): number {
+function priorWindow(range: AnalyticsRange, now: Date) {
+  const start = rangeStart(range, now);
+  if (!start) return null;
+  return new Date(start.getTime() - (now.getTime() - start.getTime()));
+}
+
+export function getGrossRevenue(
+  instructorId?: number,
+  range: AnalyticsRange = "all",
+  now = new Date(),
+  previous = false
+): number {
   const conditions = [inArray(courses.status, eligibleStatuses)];
   if (instructorId !== undefined) {
     conditions.push(eq(courses.instructorId, instructorId));
+  }
+  const start = previous ? priorWindow(range, now) : rangeStart(range, now);
+  const end = previous ? rangeStart(range, now) : now;
+  if (start && end) {
+    conditions.push(
+      sql`${purchases.createdAt} >= ${start.toISOString()}`,
+      previous
+        ? sql`${purchases.createdAt} < ${end.toISOString()}`
+        : sql`${purchases.createdAt} <= ${end.toISOString()}`
+    );
   }
 
   const result = db
@@ -192,11 +234,23 @@ export function getGrossRevenue(instructorId?: number): number {
   return Number(result?.amount ?? 0);
 }
 
-export function getCourseRevenue(instructorId?: number) {
+export function getCourseRevenue(
+  instructorId?: number,
+  range: AnalyticsRange = "all",
+  now = new Date()
+) {
   const conditions = [inArray(courses.status, eligibleStatuses)];
   if (instructorId !== undefined) {
     conditions.push(eq(courses.instructorId, instructorId));
   }
+  const start = rangeStart(range, now);
+  const purchaseCondition = start
+    ? and(
+        eq(purchases.courseId, courses.id),
+        sql`${purchases.createdAt} >= ${start.toISOString()}`,
+        sql`${purchases.createdAt} <= ${now.toISOString()}`
+      )
+    : eq(purchases.courseId, courses.id);
 
   return db
     .select({
@@ -207,7 +261,7 @@ export function getCourseRevenue(instructorId?: number) {
       grossRevenueCents: sql<number>`coalesce(sum(${purchases.amountPaid}), 0)`,
     })
     .from(courses)
-    .leftJoin(purchases, eq(purchases.courseId, courses.id))
+    .leftJoin(purchases, purchaseCondition)
     .where(and(...conditions))
     .groupBy(courses.id)
     .orderBy(asc(courses.title))
@@ -229,6 +283,8 @@ type BestAttempt = {
 export type QuizPerformanceMetrics = {
   averageScore: number | null;
   passRate: number | null;
+  averageScoreDelta?: number | null;
+  passRateDelta?: number | null;
   courses: {
     courseId: number;
     courseTitle: string;
@@ -242,6 +298,22 @@ function rangeStart(range: AnalyticsRange, now: Date) {
 
   const days = Number.parseInt(range, 10);
   return new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+}
+
+function periodDelta(
+  current: number | null,
+  previous: number | null,
+  range: AnalyticsRange
+) {
+  if (
+    range === "all" ||
+    current === null ||
+    previous === null ||
+    previous === 0
+  ) {
+    return null;
+  }
+  return Math.round(((current - previous) / previous) * 100);
 }
 
 function summarize(attempts: BestAttempt[]) {
@@ -300,35 +372,72 @@ export function getQuizPerformanceMetrics(
     .innerJoin(lessons, eq(quizzes.lessonId, lessons.id))
     .innerJoin(modules, eq(lessons.moduleId, modules.id))
     .innerJoin(courses, eq(modules.courseId, courses.id))
-    .where(inArray(courses.id, scopedCourses.map((course) => course.id)))
+    .where(
+      inArray(
+        courses.id,
+        scopedCourses.map((course) => course.id)
+      )
+    )
     .all();
 
   const start = rangeStart(range, now);
-  const bestAttempts = new Map<string, BestAttempt>();
-
+  const priorStart = start
+    ? new Date(start.getTime() - (now.getTime() - start.getTime()))
+    : null;
+  const bestAttempts = (
+    windowStart: Date | null,
+    windowEnd: Date,
+    inclusiveEnd = true
+  ) => {
+    const selected = new Map<string, BestAttempt>();
   for (const attempt of attempts) {
     const attemptedAt = new Date(attempt.attemptedAt);
-    if (start && (attemptedAt < start || attemptedAt > now)) continue;
+      if (
+        windowStart &&
+        (attemptedAt < windowStart ||
+          (inclusiveEnd ? attemptedAt > windowEnd : attemptedAt >= windowEnd))
+      ) {
+        continue;
+      }
 
     const key = `${attempt.userId}:${attempt.quizId}`;
-    const current = bestAttempts.get(key);
+      const current = selected.get(key);
     if (
       !current ||
       attempt.score > current.score ||
       (attempt.score === current.score && attempt.passed && !current.passed)
     ) {
-      bestAttempts.set(key, {
+        selected.set(key, {
         courseId: attempt.courseId,
         score: attempt.score,
         passed: attempt.passed,
       });
     }
   }
-
-  const selectedAttempts = [...bestAttempts.values()];
+    return [...selected.values()];
+  };
+  const selectedAttempts = bestAttempts(start, now);
+  const priorAttempts =
+    start && priorStart ? bestAttempts(priorStart, start, false) : [];
+  const currentSummary = summarize(selectedAttempts);
+  const priorSummary = summarize(priorAttempts);
 
   return {
-    ...summarize(selectedAttempts),
+    ...currentSummary,
+    ...(start
+      ? {
+          averageScoreDelta: periodDelta(
+            currentSummary.averageScore,
+            priorSummary.averageScore,
+            range
+          ),
+          passRateDelta: periodDelta(
+            currentSummary.passRate,
+            priorSummary.passRate,
+            range
+          ),
+        }
+      : {}),
     courses: scopedCourses.map((course) => ({
       courseId: course.id,
       courseTitle: course.title,
@@ -350,24 +459,81 @@ function scopeCourses(instructorId: number | null) {
       );
 }
 
-export function getAnalyticsSummary(instructorId: number | null) {
-  const result = db
+function enrollmentSummary(
+  instructorId: number | null,
+  start: Date | null,
+  end: Date,
+  inclusiveEnd = true
+) {
+  const conditions = [scopeCourses(instructorId)];
+  if (start) {
+    conditions.push(
+      sql`${enrollments.enrolledAt} >= ${start.toISOString()}`,
+      inclusiveEnd
+        ? sql`${enrollments.enrolledAt} <= ${end.toISOString()}`
+        : sql`${enrollments.enrolledAt} < ${end.toISOString()}`
+    );
+  }
+  return db
     .select({
       uniqueStudents: sql<number>`count(distinct ${enrollments.userId})`,
       totalEnrollments: count(enrollments.id),
     })
     .from(courses)
     .leftJoin(enrollments, eq(enrollments.courseId, courses.id))
-    .where(scopeCourses(instructorId))
+    .where(and(...conditions))
     .get();
+}
+
+export function getAnalyticsSummary(
+  instructorId: number | null,
+  range: AnalyticsRange = "all",
+  now = new Date()
+) {
+  const start = rangeStart(range, now);
+  const result = enrollmentSummary(instructorId, start, now);
+  const previous = start
+    ? enrollmentSummary(instructorId, priorWindow(range, now), start, false)
+    : null;
+  const allTime = start ? enrollmentSummary(instructorId, null, now) : null;
+  const uniqueStudents = result?.uniqueStudents ?? 0;
+  const totalEnrollments = result?.totalEnrollments ?? 0;
 
   return {
-    uniqueStudents: result?.uniqueStudents ?? 0,
-    totalEnrollments: result?.totalEnrollments ?? 0,
+    uniqueStudents,
+    totalEnrollments,
+    ...(start
+      ? {
+          allTimeUniqueStudents: allTime?.uniqueStudents ?? 0,
+          allTimeTotalEnrollments: allTime?.totalEnrollments ?? 0,
+          uniqueStudentsDelta: periodDelta(
+            uniqueStudents,
+            previous?.uniqueStudents ?? 0,
+            range
+          ),
+          totalEnrollmentsDelta: periodDelta(
+            totalEnrollments,
+            previous?.totalEnrollments ?? 0,
+            range
+          ),
+        }
+      : {}),
   };
 }
 
-export function getCourseAnalytics(instructorId: number | null) {
+export function getCourseAnalytics(
+  instructorId: number | null,
+  range: AnalyticsRange = "all",
+  now = new Date()
+) {
+  const start = rangeStart(range, now);
+  const enrollmentCondition = start
+    ? and(
+        eq(enrollments.courseId, courses.id),
+        sql`${enrollments.enrolledAt} >= ${start.toISOString()}`,
+        sql`${enrollments.enrolledAt} <= ${now.toISOString()}`
+      )
+    : eq(enrollments.courseId, courses.id);
   return db
     .select({
       courseId: courses.id,
@@ -379,7 +545,7 @@ export function getCourseAnalytics(instructorId: number | null) {
     })
     .from(courses)
     .innerJoin(users, eq(courses.instructorId, users.id))
-    .leftJoin(enrollments, eq(enrollments.courseId, courses.id))
+    .leftJoin(enrollments, enrollmentCondition)
     .where(scopeCourses(instructorId))
     .groupBy(courses.id, users.id)
     .orderBy(courses.title)
