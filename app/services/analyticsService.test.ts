@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestDb, seedBaseData } from "~/test/setup";
 import * as schema from "~/db/schema";
+import { eq } from "drizzle-orm";
 
 let testDb: ReturnType<typeof createTestDb>;
 
@@ -21,6 +22,7 @@ import {
   getUnansweredQuestionCount,
   getQuizPerformanceMetrics,
   getAnalyticsTrends,
+  getCourseDrilldownAnalytics,
 } from "./analyticsService";
 import { createPurchase } from "./purchaseService";
 
@@ -225,6 +227,199 @@ describe("getAnalyticsTrends", () => {
     expect(getAnalyticsTrends(base.instructor.id + 999, "all", now)).toEqual(
       []
     );
+  });
+});
+
+describe("getCourseDrilldownAnalytics", () => {
+  beforeEach(() => {
+    testDb = createTestDb();
+  });
+
+  it("splits revenue, team seats, and countries within the selected range", () => {
+    const { user, instructor, course } = seedBaseData(testDb);
+    testDb
+      .update(schema.courses)
+      .set({ price: 10_000 })
+      .where(eq(schema.courses.id, course.id))
+      .run();
+    const now = new Date("2026-02-15T12:00:00.000Z");
+    const purchases = testDb
+      .insert(schema.purchases)
+      .values([
+        {
+          userId: user.id,
+          courseId: course.id,
+          amountPaid: 10_000,
+          country: "US",
+          createdAt: "2026-02-12T12:00:00.000Z",
+        },
+        {
+          userId: instructor.id,
+          courseId: course.id,
+          amountPaid: 5_000,
+          country: "IN",
+          createdAt: "2026-02-11T12:00:00.000Z",
+        },
+        {
+          userId: user.id,
+          courseId: course.id,
+          amountPaid: 20_000,
+          country: "GB",
+          createdAt: "2026-02-10T12:00:00.000Z",
+        },
+        {
+          userId: user.id,
+          courseId: course.id,
+          amountPaid: 99_000,
+          country: "US",
+          createdAt: "2026-02-01T12:00:00.000Z",
+        },
+      ])
+      .returning()
+      .all();
+    const team = testDb.insert(schema.teams).values({}).returning().get();
+    testDb
+      .insert(schema.coupons)
+      .values(
+        [0, 1, 2].map((index) => ({
+          teamId: team.id,
+          courseId: course.id,
+          purchaseId: purchases[2].id,
+          code: `COURSE-SEAT-${index}`,
+          redeemedByUserId: index === 0 ? user.id : null,
+          redeemedAt: index === 0 ? "2026-02-11T12:00:00.000Z" : null,
+        }))
+      )
+      .run();
+
+    expect(getCourseDrilldownAnalytics(course.id, "7d", now)).toMatchObject({
+      grossRevenueCents: 35_000,
+      revenueByType: {
+        individual: { revenueCents: 10_000, purchaseCount: 1 },
+        ppp: { revenueCents: 5_000, purchaseCount: 1 },
+        team: { revenueCents: 20_000, purchaseCount: 1 },
+      },
+      teamSeats: {
+        total: 3,
+        redeemed: 1,
+        available: 2,
+        utilizationPercent: 33,
+      },
+      countrySummary: [
+        {
+          code: "GB",
+          name: "United Kingdom",
+          revenueCents: 20_000,
+          purchaseCount: 1,
+        },
+        {
+          code: "US",
+          name: "United States",
+          revenueCents: 10_000,
+          purchaseCount: 1,
+        },
+        {
+          code: "IN",
+          name: "India",
+          revenueCents: 5_000,
+          purchaseCount: 1,
+        },
+      ],
+    });
+  });
+
+  it("keeps completion cumulative while filtering enrollments and quiz attempts", () => {
+    const { user, course } = seedBaseData(testDb);
+    const secondStudent = addStudent(
+      "Course Drilldown Student",
+      "course-drilldown@example.com"
+    );
+    const [lesson] = addLessons(course.id, 1);
+    testDb
+      .insert(schema.enrollments)
+      .values([
+        {
+          userId: user.id,
+          courseId: course.id,
+          enrolledAt: "2026-02-01T12:00:00.000Z",
+        },
+        {
+          userId: secondStudent.id,
+          courseId: course.id,
+          enrolledAt: "2026-02-12T12:00:00.000Z",
+        },
+      ])
+      .run();
+    complete(user.id, lesson.id);
+    const quiz = testDb
+      .insert(schema.quizzes)
+      .values({
+        lessonId: lesson.id,
+        title: "Drilldown Quiz",
+        passingScore: 0.75,
+      })
+      .returning()
+      .get();
+    testDb
+      .insert(schema.quizAttempts)
+      .values([
+        {
+          userId: user.id,
+          quizId: quiz.id,
+          score: 0.4,
+          passed: false,
+          attemptedAt: "2026-02-01T12:00:00.000Z",
+        },
+        {
+          userId: secondStudent.id,
+          quizId: quiz.id,
+          score: 0.6,
+          passed: false,
+          attemptedAt: "2026-02-12T12:00:00.000Z",
+        },
+        {
+          userId: secondStudent.id,
+          quizId: quiz.id,
+          score: 0.9,
+          passed: true,
+          attemptedAt: "2026-02-13T12:00:00.000Z",
+        },
+      ])
+      .run();
+
+    expect(
+      getCourseDrilldownAnalytics(
+        course.id,
+        "7d",
+        new Date("2026-02-15T12:00:00.000Z")
+      )
+    ).toMatchObject({
+      enrollmentCount: 1,
+      totalEnrollmentCount: 2,
+      completionRate: 50,
+      averageProgress: 50,
+      curriculum: [
+        {
+          lessons: [
+            {
+              lessonId: lesson.id,
+              completedStudents: 1,
+              completionPercent: 50,
+            },
+          ],
+        },
+      ],
+      quizPerformance: [
+        {
+          quizTitle: "Drilldown Quiz",
+          passingScorePercent: 75,
+          attemptedStudents: 1,
+          averageScorePercent: 90,
+          passRatePercent: 100,
+          attemptCount: 2,
+        },
+      ],
+    });
   });
 });
 

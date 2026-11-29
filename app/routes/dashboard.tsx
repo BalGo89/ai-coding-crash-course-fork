@@ -635,7 +635,14 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
                         className="border-b last:border-0"
                       >
                         <td className="px-6 py-4 font-medium">
-                          {course.title}
+                          <Link
+                            to={`/dashboard/courses/${course.courseId}${
+                              analyticsParams.size ? `?${analyticsParams}` : ""
+                            }`}
+                            className="text-primary hover:underline"
+                          >
+                            {course.title}
+                          </Link>
                         </td>
                         {isAdmin && (
                           <td className="px-6 py-4 text-muted-foreground">

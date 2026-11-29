@@ -4,6 +4,7 @@ import { getUnansweredQuestions } from "~/services/commentService";
 import {
   CourseStatus,
   courses,
+  coupons,
   courseRatings,
   enrollments,
   lessonProgress,
@@ -15,6 +16,7 @@ import {
   quizzes,
   users,
 } from "~/db/schema";
+import { COUNTRIES, getDiscountForCountry } from "~/lib/ppp";
 
 export type CompletionMetrics = {
   completionRate: number | null;
@@ -698,4 +700,345 @@ export function getRatingSummary(instructorId: number | null): RatingSummary {
 
 export function getUnansweredQuestionCount(instructorId: number | null) {
   return getUnansweredQuestions(instructorId).length;
+}
+
+export type CourseDrilldownAnalytics = {
+  enrollmentCount: number;
+  totalEnrollmentCount: number;
+  completionRate: number | null;
+  averageProgress: number | null;
+  grossRevenueCents: number;
+  revenueByType: {
+    individual: { revenueCents: number; purchaseCount: number };
+    ppp: { revenueCents: number; purchaseCount: number };
+    team: { revenueCents: number; purchaseCount: number };
+  };
+  teamSeats: {
+    total: number;
+    redeemed: number;
+    available: number;
+    utilizationPercent: number;
+  };
+  countrySummary: {
+    code: string;
+    name: string;
+    revenueCents: number;
+    purchaseCount: number;
+  }[];
+  curriculum: {
+    moduleId: number;
+    moduleTitle: string;
+    lessons: {
+      lessonId: number;
+      lessonTitle: string;
+      completedStudents: number;
+      completionPercent: number | null;
+    }[];
+  }[];
+  quizPerformance: {
+    quizId: number;
+    quizTitle: string;
+    lessonTitle: string;
+    passingScorePercent: number;
+    attemptedStudents: number;
+    averageScorePercent: number | null;
+    passRatePercent: number | null;
+    attemptCount: number;
+  }[];
+  ratingAverage: number | null;
+  ratingCount: number;
+  unansweredQuestionCount: number;
+};
+
+export function getCourseDrilldownAnalytics(
+  courseId: number,
+  range: AnalyticsRange = "all",
+  now = new Date()
+): CourseDrilldownAnalytics {
+  const course = db
+    .select({
+      price: courses.price,
+      slug: courses.slug,
+      instructorId: courses.instructorId,
+    })
+    .from(courses)
+    .where(eq(courses.id, courseId))
+    .get();
+  const start = rangeStart(range, now);
+  const selectedPurchases = db
+    .select()
+    .from(purchases)
+    .where(
+      and(
+        eq(purchases.courseId, courseId),
+        ...(start
+          ? [
+              sql`${purchases.createdAt} >= ${start.toISOString()}`,
+              sql`${purchases.createdAt} <= ${now.toISOString()}`,
+            ]
+          : [])
+      )
+    )
+    .all();
+  const purchaseIds = selectedPurchases.map(({ id }) => id);
+  const selectedCoupons =
+    purchaseIds.length === 0
+      ? []
+      : db
+          .select()
+          .from(coupons)
+          .where(inArray(coupons.purchaseId, purchaseIds))
+          .all();
+  const teamPurchaseIds = new Set(
+    selectedCoupons.map(({ purchaseId }) => purchaseId)
+  );
+  const revenueByType = {
+    individual: { revenueCents: 0, purchaseCount: 0 },
+    ppp: { revenueCents: 0, purchaseCount: 0 },
+    team: { revenueCents: 0, purchaseCount: 0 },
+  };
+  const countries = new Map<
+    string,
+    { code: string; name: string; revenueCents: number; purchaseCount: number }
+  >();
+
+  for (const purchase of selectedPurchases) {
+    const type = teamPurchaseIds.has(purchase.id)
+      ? "team"
+      : purchase.amountPaid > 0 &&
+          ((course?.price !== undefined &&
+            purchase.amountPaid < course.price) ||
+            getDiscountForCountry(purchase.country) > 0)
+        ? "ppp"
+        : "individual";
+    revenueByType[type].revenueCents += purchase.amountPaid;
+    revenueByType[type].purchaseCount += 1;
+
+    const code = purchase.country?.toUpperCase() || "UNKNOWN";
+    const country = countries.get(code) ?? {
+      code,
+      name:
+        COUNTRIES.find((candidate) => candidate.code === code)?.name ??
+        "Unknown",
+      revenueCents: 0,
+      purchaseCount: 0,
+    };
+    country.revenueCents += purchase.amountPaid;
+    country.purchaseCount += 1;
+    countries.set(code, country);
+  }
+
+  const redeemed = selectedCoupons.filter(
+    ({ redeemedByUserId, redeemedAt }) =>
+      redeemedByUserId !== null || redeemedAt !== null
+  ).length;
+  const totalSeats = selectedCoupons.length;
+  const progress = getCourseStudentProgress(courseId);
+  const newEnrollmentConditions = [eq(enrollments.courseId, courseId)];
+  if (start) {
+    newEnrollmentConditions.push(
+      sql`${enrollments.enrolledAt} >= ${start.toISOString()}`,
+      sql`${enrollments.enrolledAt} <= ${now.toISOString()}`
+    );
+  }
+  const enrollmentCount = Number(
+    db
+      .select({ count: count(enrollments.id) })
+      .from(enrollments)
+      .where(and(...newEnrollmentConditions))
+      .get()?.count ?? 0
+  );
+  const curriculumRows = db
+    .select({
+      moduleId: modules.id,
+      moduleTitle: modules.title,
+      modulePosition: modules.position,
+      lessonId: lessons.id,
+      lessonTitle: lessons.title,
+      lessonPosition: lessons.position,
+    })
+    .from(modules)
+    .leftJoin(lessons, eq(lessons.moduleId, modules.id))
+    .where(eq(modules.courseId, courseId))
+    .orderBy(asc(modules.position), asc(lessons.position))
+    .all();
+  const lessonIds = curriculumRows.flatMap(({ lessonId }) =>
+    lessonId === null ? [] : [lessonId]
+  );
+  const completedProgress =
+    lessonIds.length === 0 || progress.students.length === 0
+      ? []
+      : db
+          .select({
+            userId: lessonProgress.userId,
+            lessonId: lessonProgress.lessonId,
+          })
+          .from(lessonProgress)
+          .where(
+            and(
+              inArray(
+                lessonProgress.userId,
+                progress.students.map(({ userId }) => userId)
+              ),
+              inArray(lessonProgress.lessonId, lessonIds),
+              eq(lessonProgress.status, LessonProgressStatus.Completed)
+            )
+          )
+          .all();
+  const completedByLesson = new Map<number, Set<number>>();
+  for (const completed of completedProgress) {
+    const students = completedByLesson.get(completed.lessonId) ?? new Set();
+    students.add(completed.userId);
+    completedByLesson.set(completed.lessonId, students);
+  }
+  const curriculum = curriculumRows.reduce<
+    CourseDrilldownAnalytics["curriculum"]
+  >((result, row) => {
+    let currentModule = result.find(
+      ({ moduleId }) => moduleId === row.moduleId
+    );
+    if (!currentModule) {
+      currentModule = {
+        moduleId: row.moduleId,
+        moduleTitle: row.moduleTitle,
+        lessons: [],
+      };
+      result.push(currentModule);
+    }
+    if (row.lessonId !== null) {
+      const completedStudents = completedByLesson.get(row.lessonId)?.size ?? 0;
+      currentModule.lessons.push({
+        lessonId: row.lessonId,
+        lessonTitle: row.lessonTitle ?? "",
+        completedStudents,
+        completionPercent:
+          progress.students.length === 0
+            ? null
+            : Math.round((completedStudents / progress.students.length) * 100),
+      });
+    }
+    return result;
+  }, []);
+
+  const courseQuizzes = db
+    .select({
+      quizId: quizzes.id,
+      quizTitle: quizzes.title,
+      passingScore: quizzes.passingScore,
+      lessonTitle: lessons.title,
+    })
+    .from(quizzes)
+    .innerJoin(lessons, eq(quizzes.lessonId, lessons.id))
+    .innerJoin(modules, eq(lessons.moduleId, modules.id))
+    .where(eq(modules.courseId, courseId))
+    .all();
+  const quizIds = courseQuizzes.map(({ quizId }) => quizId);
+  const attempts =
+    quizIds.length === 0
+      ? []
+      : db
+          .select({
+            quizId: quizAttempts.quizId,
+            userId: quizAttempts.userId,
+            score: quizAttempts.score,
+            passed: quizAttempts.passed,
+            attemptedAt: quizAttempts.attemptedAt,
+          })
+          .from(quizAttempts)
+          .where(inArray(quizAttempts.quizId, quizIds))
+          .all()
+          .filter(
+            ({ attemptedAt }) =>
+              !start ||
+              (new Date(attemptedAt) >= start && new Date(attemptedAt) <= now)
+          );
+  const quizPerformance = courseQuizzes.map((quiz) => {
+    const quizAttemptsInWindow = attempts.filter(
+      ({ quizId }) => quizId === quiz.quizId
+    );
+    const bestAttempts = new Map<number, { score: number; passed: boolean }>();
+    for (const attempt of quizAttemptsInWindow) {
+      const current = bestAttempts.get(attempt.userId);
+      if (
+        !current ||
+        attempt.score > current.score ||
+        (attempt.score === current.score && attempt.passed && !current.passed)
+      ) {
+        bestAttempts.set(attempt.userId, {
+          score: attempt.score,
+          passed: attempt.passed,
+        });
+      }
+    }
+    const selected = [...bestAttempts.values()];
+    return {
+      quizId: quiz.quizId,
+      quizTitle: quiz.quizTitle,
+      lessonTitle: quiz.lessonTitle,
+      passingScorePercent: Math.round(quiz.passingScore * 100),
+      attemptedStudents: selected.length,
+      averageScorePercent:
+        selected.length === 0
+          ? null
+          : Math.round(
+              (selected.reduce((sum, attempt) => sum + attempt.score, 0) /
+                selected.length) *
+                100
+            ),
+      passRatePercent:
+        selected.length === 0
+          ? null
+          : Math.round(
+              (selected.filter(({ passed }) => passed).length /
+                selected.length) *
+                100
+            ),
+      attemptCount: quizAttemptsInWindow.length,
+    };
+  });
+  const rating = db
+    .select({
+      average: sql<number | null>`avg(${courseRatings.rating})`,
+      count: count(courseRatings.id),
+    })
+    .from(courseRatings)
+    .where(eq(courseRatings.courseId, courseId))
+    .get();
+  const unansweredQuestionCount = course
+    ? getUnansweredQuestions(course.instructorId).filter(
+        (question) => question.courseSlug === course.slug
+      ).length
+    : 0;
+  const completion = metrics(progress.lessonCount, progress.students);
+
+  return {
+    enrollmentCount,
+    totalEnrollmentCount: progress.students.length,
+    ...completion,
+    grossRevenueCents: selectedPurchases.reduce(
+      (total, purchase) => total + purchase.amountPaid,
+      0
+    ),
+    revenueByType,
+    teamSeats: {
+      total: totalSeats,
+      redeemed,
+      available: totalSeats - redeemed,
+      utilizationPercent:
+        totalSeats === 0 ? 0 : Math.round((redeemed / totalSeats) * 100),
+    },
+    countrySummary: [...countries.values()].sort(
+      (left, right) =>
+        right.revenueCents - left.revenueCents ||
+        left.code.localeCompare(right.code)
+    ),
+    curriculum,
+    quizPerformance,
+    ratingAverage:
+      rating?.average === null || rating?.average === undefined
+        ? null
+        : Math.round(rating.average * 10) / 10,
+    ratingCount: Number(rating?.count ?? 0),
+    unansweredQuestionCount,
+  };
 }
